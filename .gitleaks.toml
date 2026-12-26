@@ -1,0 +1,9 @@
+title = "Cyber Defense Platform Gitleaks configuration"
+
+# Keep the upstream default rules. Only synthetic test data is allowlisted.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic fixtures and fake adapter tests contain deliberately fake secrets"
+paths = ['''^tests/''']

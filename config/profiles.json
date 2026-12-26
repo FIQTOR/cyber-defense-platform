@@ -1,0 +1,172 @@
+{
+  "profiles": [
+    {
+      "id": "sast",
+      "title": "Semgrep SAST",
+      "description": "Static application security testing. Config is controlled by SEMGREP_CONFIG or options.config.",
+      "tool": "semgrep",
+      "targetKind": "path",
+      "category": "source-code",
+      "timeoutMs": 900000,
+      "maxRetries": 1,
+      "autoResolve": true,
+      "options": { "config": "p/default" }
+    },
+    {
+      "id": "secrets-git",
+      "title": "Gitleaks Git history",
+      "description": "Scan commits in a Git repository for secrets.",
+      "tool": "gitleaks",
+      "targetKind": "git",
+      "category": "secrets",
+      "timeoutMs": 600000,
+      "maxRetries": 1,
+      "autoResolve": true,
+      "options": { "mode": "git" }
+    },
+    {
+      "id": "secrets-staged",
+      "title": "Gitleaks staged changes",
+      "description": "Pre-commit scan of staged changes only. Uses gitleaks git --pre-commit --staged.",
+      "tool": "gitleaks",
+      "targetKind": "git",
+      "category": "secrets",
+      "timeoutMs": 120000,
+      "maxRetries": 0,
+      "autoResolve": false,
+      "options": { "mode": "staged" }
+    },
+    {
+      "id": "secrets-dir",
+      "title": "Gitleaks directory",
+      "description": "Scan files in a directory for secrets. Does not use Git history.",
+      "tool": "gitleaks",
+      "targetKind": "path",
+      "category": "secrets",
+      "timeoutMs": 600000,
+      "maxRetries": 1,
+      "autoResolve": true,
+      "options": { "mode": "dir" }
+    },
+    {
+      "id": "secrets-trufflehog-git",
+      "title": "TruffleHog Git history",
+      "description": "Scan local Git history. Verified secrets are marked tool_verified; all others stay unverified.",
+      "tool": "trufflehog",
+      "targetKind": "git",
+      "category": "secrets",
+      "timeoutMs": 900000,
+      "maxRetries": 1,
+      "autoResolve": true,
+      "options": { "scope": "git", "results": "verified,unknown,unverified" }
+    },
+    {
+      "id": "secrets-trufflehog-fs",
+      "title": "TruffleHog filesystem",
+      "description": "Scan files in a directory.",
+      "tool": "trufflehog",
+      "targetKind": "path",
+      "category": "secrets",
+      "timeoutMs": 900000,
+      "maxRetries": 1,
+      "autoResolve": true,
+      "options": { "scope": "filesystem", "results": "verified,unknown,unverified" }
+    },
+    {
+      "id": "dependencies",
+      "title": "Trivy dependency vulnerabilities",
+      "description": "Scan project dependencies and lockfiles for known vulnerabilities.",
+      "tool": "trivy",
+      "targetKind": "path",
+      "category": "supply-chain",
+      "timeoutMs": 900000,
+      "maxRetries": 1,
+      "autoResolve": true,
+      "options": { "mode": "fs", "scanners": "vuln" }
+    },
+    {
+      "id": "trivy-fs",
+      "title": "Trivy filesystem full scan",
+      "description": "Scan dependencies, IaC misconfiguration, and secrets with Trivy.",
+      "tool": "trivy",
+      "targetKind": "path",
+      "category": "supply-chain",
+      "timeoutMs": 900000,
+      "maxRetries": 1,
+      "autoResolve": true,
+      "options": { "mode": "fs", "scanners": "vuln,misconfig,secret" }
+    },
+    {
+      "id": "container-image",
+      "title": "Trivy container image",
+      "description": "Scan a container image reference for known vulnerabilities.",
+      "tool": "trivy",
+      "targetKind": "image",
+      "category": "containers",
+      "timeoutMs": 1200000,
+      "maxRetries": 1,
+      "autoResolve": true,
+      "options": { "mode": "image", "scanners": "vuln" }
+    },
+    {
+      "id": "sbom",
+      "title": "Trivy CycloneDX SBOM",
+      "description": "Generate a CycloneDX SBOM from a project directory. The SBOM is retained as a job artifact.",
+      "tool": "trivy",
+      "targetKind": "path",
+      "category": "supply-chain",
+      "timeoutMs": 900000,
+      "maxRetries": 1,
+      "autoResolve": false,
+      "options": { "mode": "sbom", "format": "cyclonedx" }
+    },
+    {
+      "id": "dast-baseline",
+      "title": "OWASP ZAP baseline",
+      "description": "Passive baseline web scan. Does not attack the target and does not verify rate limiting.",
+      "tool": "zap",
+      "targetKind": "url",
+      "category": "web-application",
+      "timeoutMs": 900000,
+      "maxRetries": 1,
+      "autoResolve": true,
+      "options": { "minutes": 1 }
+    },
+    {
+      "id": "wazuh-alerts",
+      "title": "Wazuh alert ingestion",
+      "description": "Import alerts from a Wazuh alerts.json JSON-lines file.",
+      "tool": "wazuh",
+      "targetKind": "file",
+      "category": "runtime",
+      "timeoutMs": 120000,
+      "maxRetries": 1,
+      "autoResolve": false,
+      "options": { "maxLines": 5000 }
+    },
+    {
+      "id": "crowdsec-alerts",
+      "title": "CrowdSec local alerts",
+      "description": "Read recent alerts with cscli from the local CrowdSec installation.",
+      "tool": "crowdsec",
+      "targetKind": "none",
+      "category": "runtime",
+      "timeoutMs": 120000,
+      "maxRetries": 1,
+      "autoResolve": false,
+      "options": { "limit": 100, "since": "24h" }
+    },
+    {
+      "id": "falco-events",
+      "title": "Falco alert ingestion",
+      "description": "Import JSON alert lines from a Falco file output.",
+      "tool": "falco",
+      "targetKind": "file",
+      "category": "runtime",
+      "timeoutMs": 120000,
+      "maxRetries": 1,
+      "autoResolve": false,
+      "options": { "maxLines": 5000 }
+    }
+  ]
+}

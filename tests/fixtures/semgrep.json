@@ -1,0 +1,40 @@
+{
+  "version": "1.100.0",
+  "results": [
+    {
+      "check_id": "javascript.express.security.audit.express-sqli",
+      "path": "src/users.ts",
+      "start": { "line": 42, "col": 5 },
+      "end": { "line": 44, "col": 7 },
+      "extra": {
+        "message": "User input reaches a SQL query built with string concatenation.",
+        "severity": "ERROR",
+        "lines": "const password = 'hunter2';\nconst sql = `SELECT * FROM users WHERE id = ${req.query.id}`;",
+        "fix": "db.query('SELECT * FROM users WHERE id = ?', [req.query.id])",
+        "metadata": {
+          "cwe": ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command"],
+          "confidence": "HIGH",
+          "references": ["https://owasp.org/www-community/attacks/SQL_Injection"],
+          "category": "security"
+        },
+        "fingerprint": "synthetic-fingerprint-1"
+      }
+    },
+    {
+      "check_id": "typescript.lang.security.audit.insecure-random",
+      "path": "src/token.ts",
+      "start": { "line": 7, "col": 1 },
+      "end": { "line": 7, "col": 55 },
+      "extra": {
+        "message": "Math.random is not cryptographically secure.",
+        "severity": "WARNING",
+        "lines": "const token = Math.random().toString(36);",
+        "metadata": {
+          "cwe": ["CWE-330"],
+          "confidence": "MEDIUM"
+        }
+      }
+    }
+  ],
+  "errors": []
+}

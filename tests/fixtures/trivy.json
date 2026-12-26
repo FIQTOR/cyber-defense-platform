@@ -1,0 +1,51 @@
+{
+  "SchemaVersion": 2,
+  "CreatedAt": "2024-02-03T04:05:06Z",
+  "ArtifactName": ".",
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Target": "package-lock.json",
+      "Class": "lang-pkgs",
+      "Type": "npm",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2024-0001",
+          "PkgName": "lodash",
+          "InstalledVersion": "4.17.20",
+          "FixedVersion": "4.17.21",
+          "Severity": "CRITICAL",
+          "Title": "Prototype Pollution in lodash",
+          "Description": "A synthetic advisory for tests.",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-0001",
+          "VendorIDs": ["CVE-2024-0001"]
+        }
+      ],
+      "Misconfigurations": [
+        {
+          "ID": "AVD-DS-0001",
+          "AVDID": "AVD-DS-0001",
+          "Title": "Image user should not be root",
+          "Description": "Running as root increases impact.",
+          "Message": "Specify a non-root user",
+          "Resolution": "Add a USER instruction with a non-root account.",
+          "Severity": "MEDIUM",
+          "CauseMetadata": { "StartLine": 3, "EndLine": 3 },
+          "References": ["https://example.test/docker-hardening"]
+        }
+      ],
+      "Secrets": [
+        {
+          "RuleID": "aws-access-key-id",
+          "Category": "AWS",
+          "Title": "AWS Access Key ID",
+          "Severity": "CRITICAL",
+          "StartLine": 12,
+          "EndLine": 12,
+          "Match": "AKIAIOSFODNN7EXAMPLE",
+          "Code": "AKIAIOSFODNN7EXAMPLE"
+        }
+      ]
+    }
+  ]
+}

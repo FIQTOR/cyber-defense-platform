@@ -1,0 +1,37 @@
+{
+  "name": "cyber-defense-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Unified orchestration and findings platform for open-source security tools.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "cdp": "dist/cli/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/server.js",
+    "dev": "tsx src/server.ts",
+    "worker": "tsx src/worker.ts",
+    "cli": "tsx src/cli/index.ts",
+    "migrate": "tsx src/cli/index.ts migrate",
+    "test": "tsx --test tests/*.test.ts",
+    "test:postgres": "tsx --test tests/postgres.integration.test.ts",
+    "precommit": "bash scripts/pre-commit.sh",
+    "install-hooks": "bash scripts/install-git-hooks.sh"
+  },
+  "dependencies": {
+    "fastify": "^5.6.0",
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.15.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  }
+}

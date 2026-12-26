@@ -1,0 +1,72 @@
+Cyber Defense Platform
+Copyright 2026 FIQTOR and contributors
+
+This product includes or references material from third parties. The project
+code is licensed under Apache-2.0. The third-party material below keeps its own
+license.
+
+===============================================================================
+OWASP Application Security Verification Standard (ASVS) 5.0
+===============================================================================
+
+Files:
+  data/asvs-5.0-flat.json
+  data/asvs-cwe-map.json
+
+Source:
+  https://github.com/OWASP/ASVS/tree/master/5.0/docs_en
+  https://github.com/OWASP/ASVS/tree/master/5.0/mappings
+
+data/asvs-5.0-flat.json is an unmodified copy of
+OWASP_Application_Security_Verification_Standard_5.0.0_en.flat.json.
+
+data/asvs-cwe-map.json is a derived reference map. It was produced from the
+upstream v5.0.be_cwe_mapping.json and mapping_v5.0.be_to_v5.0.0.yml by converting
+"v5.0.be" requirement identifiers to the released ASVS 5.0.0 identifiers and
+removing identifiers that did not map. No requirement text was changed.
+
+License: Creative Commons Attribution-ShareAlike 4.0 International
+  https://creativecommons.org/licenses/by-sa/4.0/
+
+Attribution: OWASP Foundation, OWASP Application Security Verification Standard
+(ASVS) project.
+
+===============================================================================
+OWASP Cheat Sheet Series
+===============================================================================
+
+CDP links to pages on https://cheatsheetseries.owasp.org and maps common CWE
+identifiers to those pages in src/knowledge/cheatsheets.ts. No Cheat Sheet text
+is copied into this repository.
+
+Source: https://github.com/OWASP/CheatSheetSeries
+
+License: Creative Commons Attribution-ShareAlike 4.0 International
+  https://creativecommons.org/licenses/by-sa/4.0/
+
+Attribution: OWASP Foundation, OWASP Cheat Sheet Series project.
+
+===============================================================================
+External tools
+===============================================================================
+
+CDP invokes external tools as separate processes and does not include their
+source code. The tools keep their own licenses. Check the license of each tool
+and of each ruleset before you install or redistribute them.
+
+  OWASP ZAP            Apache-2.0      https://github.com/zaproxy/zaproxy
+  Semgrep              LGPL-2.1 (CE)   https://github.com/semgrep/semgrep
+  Trivy                Apache-2.0      https://github.com/aquasecurity/trivy
+  Gitleaks             MIT             https://github.com/gitleaks/gitleaks
+  TruffleHog           AGPL-3.0        https://github.com/trufflesecurity/trufflehog
+  Wazuh                GPL-2.0 and     https://github.com/wazuh/wazuh
+                       AGPL-3.0-or-later (some components)
+  CrowdSec             MIT             https://github.com/crowdsecurity/crowdsec
+  Falco                Apache-2.0      https://github.com/falcosecurity/falco
+
+===============================================================================
+Node.js dependencies
+===============================================================================
+
+Node.js package licenses are listed in package-lock.json and the installed
+packages. Review them as part of your distribution process.

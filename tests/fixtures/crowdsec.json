@@ -1,0 +1,37 @@
+[
+  {
+    "id": 123,
+    "scenario": "crowdsecurity/ssh-bf",
+    "message": "Ip 203.0.113.9 performed crowdsecurity/ssh-bf (5 events over 12s)",
+    "source": {
+      "ip": "203.0.113.9",
+      "scope": "Ip",
+      "value": "203.0.113.9",
+      "country": "US"
+    },
+    "decisions": [
+      {
+        "type": "ban",
+        "duration": "4h",
+        "origin": "crowdsec",
+        "scenario": "crowdsecurity/ssh-bf",
+        "simulated": false
+      }
+    ],
+    "events_count": 5,
+    "created_at": "2024-03-01T10:00:00Z"
+  },
+  {
+    "id": 124,
+    "scenario": "crowdsecurity/http-probing",
+    "message": "Probing",
+    "source": {
+      "ip": "198.51.100.7",
+      "scope": "Ip",
+      "value": "198.51.100.7"
+    },
+    "decisions": [],
+    "events_count": 2,
+    "created_at": "2024-03-01T11:00:00Z"
+  }
+]
