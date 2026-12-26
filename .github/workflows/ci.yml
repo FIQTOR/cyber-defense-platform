@@ -71,7 +71,7 @@ jobs:
           pipx install semgrep
           semgrep scan --config p/default --metrics=off --error --sarif --output semgrep.sarif .
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: 'stable'
 
