@@ -1,7 +1,9 @@
+import { pathToFileURL } from 'node:url';
 import type { FindingDraft, TargetKind, ToolMetadata } from '../core/types.js';
 import {
   asBoolean,
   asNumber,
+  asPositiveLine,
   asRecord,
   asString,
   getEnumOption,
@@ -70,7 +72,7 @@ export class TruffleHogAdapter implements ToolAdapter {
     const results = parseResultsOption(getOptionalStringOption(context.options, 'results'));
     const args =
       scope === 'git'
-        ? ['git', `file://${context.target}`]
+        ? ['git', pathToFileURL(context.target).href]
         : ['filesystem', context.target];
     args.push('--json', '--no-update', `--results=${results}`);
     if (context.options.noVerification === true) {
@@ -95,7 +97,7 @@ export class TruffleHogAdapter implements ToolAdapter {
       const sourceMetadata = finding.SourceMetadata;
       const location = sourceLocation(sourceMetadata);
       const file = asString(location.file ?? location.path);
-      const line = asNumber(location.line);
+      const line = asPositiveLine(location.line);
       const commit = asString(location.commit);
       const repository = asString(location.repository);
       const timestamp = location.timestamp;

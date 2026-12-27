@@ -11,6 +11,8 @@ export interface InvocationContext {
   target: string;
   options: Record<string, unknown>;
   workDir: string;
+  /** Optional sanitized environment provided by the runner. */
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface ProcessInvocation {
@@ -122,6 +124,15 @@ export function asNumber(value: unknown): number | undefined {
     }
   }
   return undefined;
+}
+
+/** Return a positive integer line number, or undefined for 0/negative/non-integer values. */
+export function asPositiveLine(value: unknown): number | undefined {
+  const num = asNumber(value);
+  if (num === undefined || !Number.isInteger(num) || num < 1) {
+    return undefined;
+  }
+  return num;
 }
 
 export function asBoolean(value: unknown): boolean {

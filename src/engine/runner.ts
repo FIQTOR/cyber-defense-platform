@@ -98,12 +98,14 @@ export class JobRunner {
 
     try {
       let invocation: ToolInvocation;
+      const toolEnv = this.buildToolEnv(job.tool);
       try {
         invocation = adapter.buildInvocation({
           job,
           target: job.target,
           options: job.options,
           workDir,
+          env: toolEnv,
         });
       } catch (error) {
         const message = `Invalid adapter configuration: ${this.errorText(error)}`;
@@ -125,7 +127,7 @@ export class JobRunner {
         rawOutput = read.content.toString('utf8');
         await this.log(job, 'info', `Read alert file (${Buffer.byteLength(rawOutput, 'utf8')} bytes)`);
       } else {
-        const captured = await this.runProcess(job, invocation, signal, workDir);
+        const captured = await this.runProcess(job, invocation, signal, workDir, toolEnv);
         if (captured.kind !== 'captured') {
           return captured.result;
         }
@@ -135,14 +137,6 @@ export class JobRunner {
         }
 
         if (invocation.output === 'stdout') {
-          if (capture.stdoutTruncated) {
-            return {
-              kind: 'failure',
-              code: 'OUTPUT_TOO_LARGE',
-              message: `Tool output exceeded ${this.deps.config.maxOutputBytes} bytes`,
-              retryable: false,
-            };
-          }
           rawOutput = capture.stdout.toString('utf8');
         } else {
           const reportFile = invocation.reportFile;
@@ -154,7 +148,7 @@ export class JobRunner {
               retryable: false,
             };
           }
-          const read = await this.readBoundedFile(reportFile, this.deps.config.maxOutputBytes);
+          const read = await this.readBoundedFile(reportFile, this.deps.config.maxOutputBytes, workDir);
           if (!read.ok) {
             return read.failure;
           }
@@ -187,7 +181,7 @@ export class JobRunner {
       const artifacts: JobResultSummary['artifacts'] = [];
       if (artifact) {
         try {
-          const copied = await this.copyArtifact(job, artifact);
+          const copied = await this.copyArtifact(job, artifact, workDir);
           artifacts.push(copied);
         } catch (error) {
           const message = `Could not store artifact: ${this.errorText(error)}`;
@@ -276,43 +270,55 @@ export class JobRunner {
     invocation: Extract<ToolInvocation, { mode: 'process' }>,
     signal: AbortSignal,
     workDir: string,
+    env: NodeJS.ProcessEnv,
   ): Promise<{ kind: 'captured'; capture: SpawnCapture } | { kind: 'result'; result: AttemptResult }> {
+    const captureStdout = invocation.output === 'stdout';
     const capture = await new Promise<SpawnCapture>((resolve) => {
-      const env = this.buildToolEnv();
-      let stdout = Buffer.alloc(0);
+      const stdoutChunks: Buffer[] = [];
       let stdoutBytes = 0;
       let stdoutTruncated = false;
-      let stderr = '';
+      const stderrChunks: Buffer[] = [];
+      let stderrBytes = 0;
       let settled = false;
       let timedOut = false;
       let abortReason: string | null = null;
       let spawnError: NodeJS.ErrnoException | null = null;
 
+      const useProcessGroup = process.platform !== 'win32';
       const child = spawn(invocation.command, invocation.args, {
         cwd: workDir,
         env,
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
+        detached: useProcessGroup,
       });
+
+      const signalChild = (sig: NodeJS.Signals): void => {
+        if (useProcessGroup && child.pid) {
+          try {
+            process.kill(-child.pid, sig);
+            return;
+          } catch {
+            // Process group may already have exited; fall back to direct child.
+          }
+        }
+        try {
+          child.kill(sig);
+        } catch {
+          // The process may already have exited.
+        }
+      };
 
       let killTimer: NodeJS.Timeout | undefined;
       const terminate = (): void => {
         if (settled) {
           return;
         }
-        try {
-          child.kill('SIGTERM');
-        } catch {
-          // The process may already have exited.
-        }
+        signalChild('SIGTERM');
         killTimer = setTimeout(() => {
           if (!settled) {
-            try {
-              child.kill('SIGKILL');
-            } catch {
-              // The process may already have exited.
-            }
+            signalChild('SIGKILL');
           }
         }, KILL_GRACE_MS);
         killTimer.unref?.();
@@ -337,27 +343,27 @@ export class JobRunner {
       }
 
       child.stdout?.on('data', (chunk: Buffer) => {
-        const remaining = this.deps.config.maxOutputBytes - stdoutBytes;
-        if (remaining <= 0) {
-          stdoutTruncated = true;
+        if (!captureStdout || stdoutTruncated) {
           return;
         }
+        const remaining = this.deps.config.maxOutputBytes - stdoutBytes;
         if (chunk.length > remaining) {
-          stdout = Buffer.concat([stdout, chunk.subarray(0, remaining)]);
-          stdoutBytes += remaining;
           stdoutTruncated = true;
-        } else {
-          stdout = Buffer.concat([stdout, chunk]);
-          stdoutBytes += chunk.length;
+          terminate();
+          return;
         }
+        stdoutChunks.push(chunk);
+        stdoutBytes += chunk.length;
       });
 
       child.stderr?.on('data', (chunk: Buffer) => {
-        const current = Buffer.byteLength(stderr, 'utf8');
-        const remaining = this.deps.config.maxLogBytes - current;
-        if (remaining > 0) {
-          stderr += chunk.toString('utf8').slice(0, remaining);
+        const remaining = this.deps.config.maxLogBytes - stderrBytes;
+        if (remaining <= 0) {
+          return;
         }
+        const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+        stderrChunks.push(slice);
+        stderrBytes += slice.length;
       });
 
       child.on('error', (error: NodeJS.ErrnoException) => {
@@ -372,8 +378,8 @@ export class JobRunner {
           resolve({
             exitCode: null,
             signal: null,
-            stdout,
-            stderr,
+            stdout: Buffer.concat(stdoutChunks),
+            stderr: Buffer.concat(stderrChunks).toString('utf8'),
             stdoutTruncated,
             timedOut,
             abortReason,
@@ -395,8 +401,8 @@ export class JobRunner {
         resolve({
           exitCode: code,
           signal: closeSignal,
-          stdout,
-          stderr,
+          stdout: Buffer.concat(stdoutChunks),
+          stderr: Buffer.concat(stderrChunks).toString('utf8'),
           stdoutTruncated,
           timedOut,
           abortReason,
@@ -412,6 +418,14 @@ export class JobRunner {
     }
     if (capture.abortReason !== null) {
       return { kind: 'result', result: this.abortResult(capture.abortReason) };
+    }
+    if (capture.stdoutTruncated) {
+      const message = `Tool output exceeded ${this.deps.config.maxOutputBytes} bytes`;
+      await this.log(job, 'error', message);
+      return {
+        kind: 'result',
+        result: { kind: 'failure', code: 'OUTPUT_TOO_LARGE', message, retryable: false },
+      };
     }
     if (capture.spawnError) {
       const code = capture.spawnError.code === 'ENOENT' ? 'TOOL_NOT_FOUND' : 'TOOL_SPAWN_FAILED';
@@ -441,9 +455,10 @@ export class JobRunner {
   private async readBoundedFile(
     filePath: string,
     maxBytes: number,
+    withinDir?: string,
   ): Promise<{ ok: true; content: Buffer } | { ok: false; failure: AttemptResult }> {
     try {
-      const stats = await fsp.stat(filePath);
+      const stats = withinDir ? await fsp.lstat(filePath) : await fsp.stat(filePath);
       if (!stats.isFile()) {
         return {
           ok: false,
@@ -454,6 +469,21 @@ export class JobRunner {
             retryable: false,
           },
         };
+      }
+      if (withinDir) {
+        const realDir = await fsp.realpath(withinDir);
+        const realFile = await fsp.realpath(filePath);
+        if (realFile !== realDir && !realFile.startsWith(`${realDir}${path.sep}`)) {
+          return {
+            ok: false,
+            failure: {
+              kind: 'failure',
+              code: 'REPORT_READ_ERROR',
+              message: 'Tool report resolved outside the job work directory',
+              retryable: false,
+            },
+          };
+        }
       }
       if (stats.size > maxBytes) {
         return {
@@ -487,29 +517,54 @@ export class JobRunner {
   private async copyArtifact(
     job: Job,
     artifact: { file: string; name: string; mediaType: string },
+    workDir: string,
   ): Promise<JobResultSummary['artifacts'][number]> {
+    const stats = await fsp.lstat(artifact.file);
+    if (!stats.isFile()) {
+      throw new Error('Artifact source is not a regular file');
+    }
+    const realWorkDir = await fsp.realpath(workDir);
+    const realSource = await fsp.realpath(artifact.file);
+    if (realSource !== realWorkDir && !realSource.startsWith(`${realWorkDir}${path.sep}`)) {
+      throw new Error('Artifact source resolved outside the job work directory');
+    }
+    if (stats.size > this.deps.config.maxOutputBytes) {
+      throw new Error(`Artifact exceeded ${this.deps.config.maxOutputBytes} bytes`);
+    }
+    const safeName = path.basename(artifact.name);
     const destinationDir = path.join(this.deps.config.artifactDir, 'artifacts', job.id);
     await fsp.mkdir(destinationDir, { recursive: true, mode: 0o700 });
-    const destination = path.join(destinationDir, path.basename(artifact.name));
-    await fsp.copyFile(artifact.file, destination);
+    const destination = path.join(destinationDir, safeName);
+    await fsp.copyFile(realSource, destination);
     await fsp.chmod(destination, 0o600);
     const content = await fsp.readFile(destination);
     return {
-      name: path.basename(artifact.name),
+      name: safeName,
       mediaType: artifact.mediaType,
       bytes: content.byteLength,
       sha256: crypto.createHash('sha256').update(content).digest('hex'),
     };
   }
 
-  private buildToolEnv(): NodeJS.ProcessEnv {
+  private buildToolEnv(toolName?: string): NodeJS.ProcessEnv {
     const source = this.deps.baseEnv ?? process.env;
     const env: NodeJS.ProcessEnv = {};
+    const toolScopedPrefixes: Record<string, string> = {
+      TRIVY_: 'trivy',
+      SEMGREP_: 'semgrep',
+      GITLEAKS_: 'gitleaks',
+      TRUFFLEHOG_: 'trufflehog',
+    };
     for (const name of this.deps.config.toolEnvAllowlist) {
       const value = source[name];
-      if (value !== undefined) {
-        env[name] = value;
+      if (value === undefined) {
+        continue;
       }
+      const matchedPrefix = Object.keys(toolScopedPrefixes).find((prefix) => name.startsWith(prefix));
+      if (matchedPrefix && toolName && toolScopedPrefixes[matchedPrefix] !== toolName) {
+        continue;
+      }
+      env[name] = value;
     }
     // Never pass platform secrets to a scanner process, even if a broad
     // environment allowlist is configured.

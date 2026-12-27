@@ -57,6 +57,8 @@ export function buildRuntime(config: AppConfig, options: RuntimeOptions): Platfo
     logger: options.logger,
     concurrency: config.workerConcurrency,
     pollMs: config.pollMs,
+    heartbeatMs: config.workerHeartbeatMs,
+    staleJobMs: config.staleJobMs,
     retryBaseMs: config.retryBaseMs,
     now,
   });

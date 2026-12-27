@@ -1,11 +1,12 @@
 import path from 'node:path';
 import type { FindingDraft, TargetKind, ToolMetadata } from '../core/types.js';
 import {
+  asPositiveLine,
   asRecord,
   asString,
   ensureObject,
   extractUrls,
-  getStringOption,
+  getOptionalStringOption,
   isoOrFallback,
   type InvocationContext,
   type ParseContext,
@@ -40,7 +41,10 @@ export class SemgrepAdapter implements ToolAdapter {
   readonly targetKinds: readonly TargetKind[] = ['path'];
 
   buildInvocation(context: InvocationContext): ToolInvocation {
-    const configured = getStringOption(context.options, 'config', 'p/default');
+    const profileConfig = getOptionalStringOption(context.options, 'config');
+    const envSource = context.env ?? process.env;
+    const envConfig = envSource.SEMGREP_CONFIG?.trim() || undefined;
+    const configured = profileConfig ?? envConfig ?? 'p/default';
     const config = /^-/.test(configured) ? '' : configured;
     if (config.length === 0 || config.length > 500) {
       throw new Error('Profile option config is invalid');
@@ -71,8 +75,8 @@ export class SemgrepAdapter implements ToolAdapter {
       const message = asString(extra.message, checkId);
       const start = asRecord(result.start);
       const end = asRecord(result.end);
-      const startLine = typeof start.line === 'number' ? start.line : undefined;
-      const endLine = typeof end.line === 'number' ? end.line : undefined;
+      const startLine = asPositiveLine(start.line);
+      const endLine = asPositiveLine(end.line);
       const file = asString(result.path);
       const cwe = extractCweIds(metadata.cwe);
       const cve = extractCveIds(metadata.cve);

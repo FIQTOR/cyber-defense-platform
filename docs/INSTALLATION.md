@@ -56,8 +56,10 @@ The important values are:
 | `ARTIFACT_DIR` | Writable directory for SBOM artifacts and short-lived work directories |
 | `CDP_PROFILES_PATH` | Path to `profiles.json` |
 | `WORKER_ENABLED` | Start the worker in the server process |
-| `SCHEDULER_ENABLED` | Start the interval scheduler in the server process |
-| `SEMGREP_CONFIG` | Semgrep ruleset, or set `options.config` in the profile |
+| `SCHEDULER_ENABLED` | Start the interval scheduler in the server process and the separate worker process |
+| `WORKER_HEARTBEAT_MS` | How often a worker refreshes the heartbeat of each running job (default 10000) |
+| `STALE_JOB_MS` | Lease time before another worker recovers a job with a stale heartbeat (default 300000; at least twice `WORKER_HEARTBEAT_MS`) |
+| `SEMGREP_CONFIG` | Semgrep ruleset. Profile `options.config` overrides it; if both are absent, `p/default` is used. |
 
 The compiled server does not read `.env` automatically. Load it into the
 environment before starting:
@@ -123,10 +125,11 @@ node dist/cli/index.js tools
 - Recommended install from the documentation: `pipx install semgrep`
 - Command used by the adapter:
   `semgrep scan --config <config> --json --output <file> --metrics=off <target>`
-- Ruleset: `SEMGREP_CONFIG` or profile `options.config`. The example uses
-  `p/default`, which fetches Semgrep registry rules. Review licenses of every
-  ruleset before production use. For an offline or reviewed setup, point the
-  option or environment variable at an absolute path to local Semgrep rules.
+- Ruleset precedence: profile `options.config`, then `SEMGREP_CONFIG`, then
+  `p/default`. The example `p/default` fetches Semgrep registry rules. Review
+  licenses of every ruleset before production use. For an offline or reviewed
+  setup, point the option or environment variable at an absolute path to local
+  Semgrep rules.
 - The adapter does not apply fixes. It may include a Semgrep `fix` suggestion
   as remediation text for a person to review.
 - License: LGPL-2.1 for the Community Edition engine. Some registry rules have
@@ -247,7 +250,8 @@ The `api` container:
 - starts with a read-only root filesystem;
 - drops all Linux capabilities;
 - mounts `./workspaces` read-only at `/app/workspaces`;
-- stores SBOM artifacts in the `cdp-artifacts` volume;
+- stores SBOM artifacts and the Trivy cache in the `cdp-artifacts` volume
+  (`TRIVY_CACHE_DIR=/app/artifacts/trivy-cache`);
 - runs migrations through `docker/entrypoint.sh` before starting the server.
 
 The Compose file does not bundle scanners. Extend `docker/Dockerfile` in a child

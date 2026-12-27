@@ -14,6 +14,8 @@ export interface AppConfig {
   workerConcurrency: number;
   pollMs: number;
   schedulerPollMs: number;
+  workerHeartbeatMs: number;
+  staleJobMs: number;
   retryBaseMs: number;
   maxOutputBytes: number;
   maxLogBytes: number;
@@ -100,7 +102,7 @@ export function loadConfig(
   const cwd = options.cwd ?? process.cwd();
   const requireApiToken = options.requireApiToken ?? true;
   const apiToken = env.API_AUTH_TOKEN ?? '';
-  if (requireApiToken && apiToken.length < 24) {
+  if (requireApiToken && apiToken.trim().length < 24) {
     throw new Error('API_AUTH_TOKEN is required and must be at least 24 characters');
   }
 
@@ -112,6 +114,18 @@ export function loadConfig(
   const logLevelRaw = (env.LOG_LEVEL ?? 'info').toLowerCase();
   if (!LOG_LEVELS.includes(logLevelRaw as LogLevel)) {
     throw new Error('LOG_LEVEL must be debug, info, warn, or error');
+  }
+
+  const workerHeartbeatMs = parseInteger(
+    env.WORKER_HEARTBEAT_MS,
+    10000,
+    'WORKER_HEARTBEAT_MS',
+    1000,
+    600000,
+  );
+  const staleJobMs = parseInteger(env.STALE_JOB_MS, 300000, 'STALE_JOB_MS', 5000, 86400000);
+  if (staleJobMs < workerHeartbeatMs * 2) {
+    throw new Error('STALE_JOB_MS must be at least twice WORKER_HEARTBEAT_MS');
   }
 
   const allowedRoots = parseList(env.SCAN_ALLOWED_ROOTS, [cwd]).map((root) => path.resolve(root));
@@ -130,6 +144,8 @@ export function loadConfig(
     workerConcurrency: parseInteger(env.WORKER_CONCURRENCY, 2, 'WORKER_CONCURRENCY', 1, 32),
     pollMs: parseInteger(env.WORKER_POLL_MS, 1000, 'WORKER_POLL_MS', 100, 60000),
     schedulerPollMs: parseInteger(env.SCHEDULER_POLL_MS, 5000, 'SCHEDULER_POLL_MS', 250, 300000),
+    workerHeartbeatMs,
+    staleJobMs,
     retryBaseMs: parseInteger(env.RETRY_BASE_MS, 2000, 'RETRY_BASE_MS', 0, 3600000),
     maxOutputBytes: parseInteger(env.MAX_OUTPUT_BYTES, 32 * 1024 * 1024, 'MAX_OUTPUT_BYTES', 1024, 256 * 1024 * 1024),
     maxLogBytes: parseInteger(env.MAX_LOG_BYTES, 256 * 1024, 'MAX_LOG_BYTES', 1024, 16 * 1024 * 1024),

@@ -257,6 +257,20 @@ test('API supports cancellation, schedules, reports, filters, and route errors',
     });
     assert.equal(badDate.statusCode, 400);
 
+    const looseDate = await app.inject({
+      method: 'GET',
+      url: '/api/v1/reports/summary?since=2025',
+      headers: auth,
+    });
+    assert.equal(looseDate.statusCode, 400);
+
+    const badLimit = await app.inject({
+      method: 'GET',
+      url: '/api/v1/findings?limit=1e2',
+      headers: auth,
+    });
+    assert.equal(badLimit.statusCode, 400);
+
     const badFilter = await app.inject({ method: 'GET', url: '/api/v1/findings?severity=urgent', headers: auth });
     assert.equal(badFilter.statusCode, 400);
 

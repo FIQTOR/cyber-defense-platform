@@ -32,6 +32,8 @@ export interface CreateJobInput {
 }
 
 export interface JobAttemptOutcome {
+  /** Attempt number that produced this outcome. A newer attempt cannot be overwritten. */
+  attempts: number;
   status: 'succeeded' | 'failed' | 'timed_out' | 'cancelled' | 'queued';
   errorCode?: string;
   errorMessage?: string;
@@ -92,6 +94,8 @@ export interface PlatformRepository {
   getJob(id: string): Promise<Job | null>;
   listJobs(filter: JobFilter): Promise<Job[]>;
   claimNextJob(now: Date): Promise<Job | null>;
+  heartbeatJob(jobId: string, now: Date): Promise<void>;
+  recoverStaleJobs(now: Date, staleAfterMs: number): Promise<number>;
   finishJobAttempt(jobId: string, outcome: JobAttemptOutcome): Promise<Job>;
   requestCancel(jobId: string, now: Date): Promise<CancelJobResult | null>;
   appendJobLog(

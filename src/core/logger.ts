@@ -4,6 +4,20 @@ export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 
+function sanitizeLogFields(fields: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    const safe = typeof value === 'string' ? redactText(value, 1000) : value;
+    Object.defineProperty(result, key, {
+      value: safe,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return result;
+}
+
 export class Logger {
   private readonly fields: Record<string, unknown>;
 
@@ -45,8 +59,8 @@ export class Logger {
       ts: new Date().toISOString(),
       level,
       msg: redactText(message, 1000),
-      ...this.fields,
-      ...(fields ?? {}),
+      ...sanitizeLogFields(this.fields),
+      ...sanitizeLogFields(fields ?? {}),
     };
     let line: string;
     try {

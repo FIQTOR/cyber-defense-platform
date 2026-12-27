@@ -104,10 +104,12 @@ report. If a credential was exposed, rotate it before you report.
 
 ## Known limitations
 
-- **No automatic stale-job recovery.** If a worker is killed with `SIGKILL` or
-  crashes during an attempt, the job can remain `running`. See
-  [SECURITY_OPERATIONS.md](SECURITY_OPERATIONS.md) for the manual recovery
-  procedure.
+- **Stale-job recovery uses heartbeats.** A running job whose worker heartbeat
+  is older than `STALE_JOB_MS` (default 5 minutes) is requeued or failed
+  automatically. A paused worker or a database outage longer than that lease
+  can cause a duplicate attempt. See
+  [SECURITY_OPERATIONS.md](SECURITY_OPERATIONS.md) for tuning and manual
+  recovery.
 - **No login or RBAC.** One bearer token protects all routes.
 - **No built-in alert delivery.** CI failures, API polling, and log collection
   are the alert channels.

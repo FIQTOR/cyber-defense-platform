@@ -422,6 +422,222 @@ test('scheduler creates due jobs once and advances the next run', async () => {
   }
 });
 
+test('a failed scheduled enqueue keeps the last successful job id', async () => {
+  const harness = createHarness();
+  try {
+    const scheduledTarget = path.join(harness.tmpDir, 'scheduled-target');
+    fs.mkdirSync(scheduledTarget);
+    const now = new Date();
+    const schedule = await harness.runtime.scanService.createSchedule({
+      name: 'temporary target schedule',
+      profileId: 'fake',
+      target: scheduledTarget,
+      intervalSeconds: 60,
+      now,
+    });
+    assert.equal(await harness.runtime.scheduler.tick(new Date(now.getTime() + 60_000)), 1);
+    const afterFirst = await harness.repository.getSchedule(schedule.id);
+    const firstJobId = afterFirst?.lastJobId;
+    assert.ok(firstJobId);
+
+    fs.rmSync(scheduledTarget, { recursive: true, force: true });
+    assert.equal(await harness.runtime.scheduler.tick(new Date(now.getTime() + 120_000)), 0);
+    const afterFailure = await harness.repository.getSchedule(schedule.id);
+    assert.equal(afterFailure?.lastJobId, firstJobId);
+    assert.equal(afterFailure?.nextRunAt, new Date(now.getTime() + 180_000).toISOString());
+  } finally {
+    await harness.close();
+  }
+});
+
+test('overlapping worker ticks do not exceed the concurrency limit', async () => {
+  const harness = createHarness({ configOverrides: { workerConcurrency: 2 } });
+  harness.setProvider(() => []);
+  const now = new Date(Date.now() + 1000);
+  let release: (() => void) | null = null;
+  try {
+    for (const profileId of ['fake', 'fake-artifact', 'fake-missing']) {
+      await harness.runtime.scanService.enqueue({
+        profileId,
+        target: harness.target,
+        source: 'cli',
+        requestedBy: 'test',
+        now,
+      });
+    }
+
+    const originalClaim = harness.repository.claimNextJob.bind(harness.repository);
+    let firstClaim = true;
+    let isGated = false;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    harness.repository.claimNextJob = async (claimNow) => {
+      const job = await originalClaim(claimNow);
+      if (job && firstClaim) {
+        firstClaim = false;
+        isGated = true;
+        await gate;
+      }
+      return job;
+    };
+
+    const firstTick = harness.runtime.worker.tick(now);
+    await waitFor(() => isGated);
+    assert.equal(await harness.runtime.worker.tick(now), 0, 'an overlapping tick must not claim jobs');
+    release?.();
+    assert.equal(await firstTick, 2);
+    await waitFor(() => harness.runtime.worker.activeCount === 0);
+
+    const jobs = await harness.repository.listJobs({});
+    assert.equal(jobs.length, 3);
+    assert.equal(jobs.filter((job) => job.attempts > 0).length, 2);
+    assert.equal(jobs.filter((job) => job.status === 'queued').length, 1);
+  } finally {
+    release?.();
+    await harness.close();
+  }
+});
+
+test('worker recovers a stale running job after its heartbeat expires', async () => {
+  const harness = createHarness();
+  try {
+    harness.setProvider(() => []);
+    const now = new Date();
+    const queued = await harness.runtime.scanService.enqueue({
+      profileId: 'fake',
+      target: harness.target,
+      source: 'cli',
+      requestedBy: 'test',
+      now,
+    });
+    const claimed = await harness.repository.claimNextJob(now);
+    assert.equal(claimed?.id, queued.job.id);
+    assert.equal(claimed?.status, 'running');
+
+    const beforeExpiry = new Date(now.getTime() + harness.config.staleJobMs - 1);
+    assert.equal(await harness.runtime.worker.tick(beforeExpiry), 0);
+    assert.equal((await harness.repository.getJob(queued.job.id))?.status, 'running');
+
+    const afterExpiry = new Date(now.getTime() + harness.config.staleJobMs + 1);
+    assert.equal(await harness.runtime.worker.tick(afterExpiry), 1);
+    await waitFor(async () => (await harness.repository.getJob(queued.job.id))?.status === 'succeeded');
+    const finished = await harness.repository.getJob(queued.job.id);
+    assert.equal(finished?.attempts, 2);
+    const logs = await harness.repository.listJobLogs(queued.job.id);
+    assert.ok(logs.some((entry) => /heartbeat expired; job queued for retry/i.test(entry.message)));
+  } finally {
+    await harness.close();
+  }
+});
+
+test('runOnce recovers a stale job when no background worker exists', async () => {
+  const harness = createHarness();
+  try {
+    harness.setProvider(() => []);
+    const now = new Date();
+    const queued = await harness.runtime.scanService.enqueue({
+      profileId: 'fake',
+      target: harness.target,
+      source: 'precommit',
+      requestedBy: 'test',
+      now,
+    });
+    const claimed = await harness.repository.claimNextJob(now);
+    assert.equal(claimed?.id, queued.job.id);
+
+    const afterExpiry = new Date(now.getTime() + harness.config.staleJobMs + 1);
+    const finished = await harness.runtime.worker.runOnce(afterExpiry);
+    assert.equal(finished?.id, queued.job.id);
+    assert.equal(finished?.status, 'succeeded');
+    assert.equal(finished?.attempts, 2);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('a superseded attempt cannot overwrite the newer attempt', async () => {
+  const harness = createHarness();
+  try {
+    const now = new Date();
+    const queued = await harness.runtime.scanService.enqueue({
+      profileId: 'fake',
+      target: harness.target,
+      source: 'cli',
+      requestedBy: 'test',
+      now,
+    });
+    const first = await harness.repository.claimNextJob(now);
+    assert.equal(first?.id, queued.job.id);
+    assert.equal(first?.attempts, 1);
+
+    const afterExpiry = new Date(now.getTime() + harness.config.staleJobMs + 1);
+    assert.equal(await harness.repository.recoverStaleJobs(afterExpiry, harness.config.staleJobMs), 1);
+    const second = await harness.repository.claimNextJob(afterExpiry);
+    assert.equal(second?.id, queued.job.id);
+    assert.equal(second?.attempts, 2);
+
+    await assert.rejects(
+      harness.repository.finishJobAttempt(first!.id, {
+        attempts: first!.attempts,
+        status: 'succeeded',
+        resultSummary: {
+          findingCount: 0,
+          newFindings: 0,
+          reopenedFindings: 0,
+          resolvedFindings: 0,
+          artifacts: [],
+        },
+        now: afterExpiry,
+      }),
+      /no longer the active attempt/,
+    );
+    const current = await harness.repository.getJob(first!.id);
+    assert.equal(current?.status, 'running');
+    assert.equal(current?.attempts, 2);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('stale recovery fails final attempts and cancels jobs with a pending cancel request', async () => {
+  const harness = createHarness();
+  try {
+    const now = new Date();
+    const exitQueued = await harness.runtime.scanService.enqueue({
+      profileId: 'fake-exit',
+      target: harness.target,
+      source: 'cli',
+      requestedBy: 'test',
+      now,
+    });
+    const exitClaimed = await harness.repository.claimNextJob(now);
+    assert.equal(exitClaimed?.id, exitQueued.job.id);
+    assert.equal(await harness.repository.recoverStaleJobs(new Date(now.getTime() + 1000), 500), 1);
+    const exitJob = await harness.repository.getJob(exitQueued.job.id);
+    assert.equal(exitJob?.status, 'failed');
+    assert.equal(exitJob?.errorCode, 'WORKER_LOST');
+    assert.equal(exitJob?.attempts, 1);
+
+    const cancelQueued = await harness.runtime.scanService.enqueue({
+      profileId: 'fake-cancel',
+      target: harness.target,
+      source: 'cli',
+      requestedBy: 'test',
+      now,
+    });
+    const cancelClaimed = await harness.repository.claimNextJob(now);
+    assert.equal(cancelClaimed?.id, cancelQueued.job.id);
+    await harness.repository.requestCancel(cancelQueued.job.id, new Date(now.getTime() + 100));
+    assert.equal(await harness.repository.recoverStaleJobs(new Date(now.getTime() + 2000), 500), 1);
+    const cancelJob = await harness.repository.getJob(cancelQueued.job.id);
+    assert.equal(cancelJob?.status, 'cancelled');
+    assert.equal(cancelJob?.errorCode, 'CANCELLED');
+  } finally {
+    await harness.close();
+  }
+});
+
 test('worker shutdown requeues an active attempt without losing the job', async () => {
   const harness = createHarness();
   try {
@@ -453,6 +669,39 @@ test('worker shutdown requeues an active attempt without losing the job', async 
     assert.equal(next?.id, job.id);
     assert.equal(next?.status, 'succeeded');
     assert.equal(next?.attempts, 2);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('stdout exceeding maxOutputBytes terminates the tool and fails with OUTPUT_TOO_LARGE', async () => {
+  const harness = createHarness({
+    configOverrides: { maxOutputBytes: 4096 },
+    profiles: [
+      {
+        id: 'fake-huge',
+        title: 'Fake oversized stdout profile',
+        tool: 'fake',
+        targetKind: 'path',
+        category: 'test',
+        timeoutMs: 5000,
+        maxRetries: 0,
+        autoResolve: false,
+        options: { scenario: 'stdout-huge' },
+      },
+    ],
+  });
+  try {
+    const queued = await harness.runtime.scanService.enqueue({
+      profileId: 'fake-huge',
+      target: harness.target,
+      source: 'cli',
+      requestedBy: 'test',
+    });
+    const finished = await finish(harness);
+    assert.equal(finished?.id, queued.job.id);
+    assert.equal(finished?.status, 'failed');
+    assert.equal(finished?.errorCode, 'OUTPUT_TOO_LARGE');
   } finally {
     await harness.close();
   }

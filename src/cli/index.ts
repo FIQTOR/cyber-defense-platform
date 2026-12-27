@@ -3,10 +3,11 @@ import { parseArgs } from 'node:util';
 import { loadConfig } from '../core/config.js';
 import { AppError } from '../core/errors.js';
 import { createLogger } from '../core/logger.js';
-import { isTerminalJobStatus, type Finding, type Job, type JobSource, type Severity } from '../core/types.js';
+import { isTerminalJobStatus, type Finding, type Job, type JobSource } from '../core/types.js';
 import { createDefaultRegistry } from '../adapters/index.js';
 import { KnowledgeBase } from '../knowledge/knowledge-base.js';
 import { checkBinary } from '../engine/tool-status.js';
+import { failingFindings, isSeverity, listAllJobFindings, waitDeadlineMs } from '../engine/gate.js';
 import { createPostgresRepository, runMigrations } from '../persistence/index.js';
 import { buildRuntime } from '../runtime.js';
 
@@ -15,7 +16,7 @@ const HELP = `Cyber Defense Platform CLI
 Usage:
   cdp migrate
   cdp tools
-  cdp scan --profile <id> [--target <path|url|image>] [--wait] [--fail-on <severity>] [--source cli|precommit]
+  cdp scan --profile <id> [--target <path|url|image>] [--wait] [--fail-on <severity> (requires --wait)] [--source cli|precommit]
   cdp job <job-id>
 
 Commands:
@@ -28,15 +29,6 @@ Environment:
   DATABASE_URL, SCAN_ALLOWED_ROOTS, SCAN_ALLOWED_HOSTS, SCAN_ALLOWED_REGISTRIES,
   CDP_PROFILES_PATH, ARTIFACT_DIR, RETRY_BASE_MS, WORKER_POLL_MS, LOG_LEVEL
 `;
-
-const SEVERITY_RANK: Record<Severity, number> = {
-  critical: 5,
-  high: 4,
-  medium: 3,
-  low: 2,
-  info: 1,
-  unknown: 0,
-};
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -109,20 +101,30 @@ async function runScan(options: {
   failOn?: string;
   source: JobSource;
 }): Promise<void> {
+  if (!options.profile) {
+    throw new Error('--profile is required');
+  }
+  const failOn = options.failOn?.toLowerCase();
+  if (failOn !== undefined && !isSeverity(failOn)) {
+    throw new Error('--fail-on must be one of: critical, high, medium, low, info, unknown');
+  }
+  if (failOn !== undefined && !options.wait) {
+    throw new Error('--fail-on requires --wait');
+  }
+
   const config = loadConfig(process.env, { requireApiToken: false });
   const logger = createLogger(config.logLevel);
   const { repository } = await createPostgresRepository(config.databaseUrl);
   let runtime: ReturnType<typeof buildRuntime> | null = null;
+  let interrupted = false;
+  const onSignal = (): void => {
+    interrupted = true;
+    if (runtime) {
+      void runtime.worker.stop(0);
+    }
+  };
 
   try {
-    if (!options.profile) {
-      throw new Error('--profile is required');
-    }
-    const failOn = options.failOn?.toLowerCase();
-    if (failOn !== undefined && !(failOn in SEVERITY_RANK)) {
-      throw new Error('--fail-on must be one of: critical, high, medium, low, info, unknown');
-    }
-
     runtime = buildRuntime(config, { repository, logger, buildApi: false });
     const queued = await runtime.scanService.enqueue({
       profileId: options.profile,
@@ -138,12 +140,18 @@ async function runScan(options: {
     }
 
     if (options.wait) {
-      const deadline =
-        Date.now() +
-        (job.timeoutMs + Math.max(config.retryBaseMs, 1000) + 5000) * (job.maxRetries + 1) +
-        15000;
-      while (!isTerminalJobStatus(job.status)) {
+      process.on('SIGINT', onSignal);
+      process.on('SIGTERM', onSignal);
+      // An existing running job may belong to a worker that crashed. Allow its
+      // lease to expire so runOnce can recover it before giving up.
+      const staleLeaseAllowance =
+        !queued.created && job.status === 'running' ? config.staleJobMs : 0;
+      const deadline = Date.now() + waitDeadlineMs(job, config.retryBaseMs) + staleLeaseAllowance;
+      while (!interrupted && !isTerminalJobStatus(job.status)) {
         await runtime.worker.runOnce(new Date());
+        if (interrupted) {
+          break;
+        }
         const latest = await repository.getJob(job.id);
         if (!latest) {
           throw new Error('Job disappeared while waiting');
@@ -156,6 +164,12 @@ async function runScan(options: {
           throw new Error(`Timed out while waiting for job ${job.id}`);
         }
         await sleep(Math.min(500, Math.max(config.pollMs, 50)));
+      }
+      if (interrupted) {
+        await runtime.worker.stop(0);
+        process.stderr.write(`Interrupted while waiting for job ${job.id}.\n`);
+        process.exitCode = 130;
+        return;
       }
     }
 
@@ -189,12 +203,8 @@ async function runScan(options: {
     }
 
     if (options.wait && failOn !== undefined) {
-      const findings = await repository.listFindings({ jobId: job.id, limit: 200 });
-      const threshold = SEVERITY_RANK[failOn as Severity];
-      const failed = findings.filter((finding) => SEVERITY_RANK[finding.severity] >= threshold);
-      if (findings.length === 200) {
-        process.stderr.write('Warning: finding list reached the 200-item limit for the gate.\n');
-      }
+      const findings = await listAllJobFindings(repository, job.id);
+      const failed = failingFindings(findings, failOn);
       if (failed.length > 0) {
         process.stderr.write(
           `${failed.length} finding(s) at or above ${failOn}:\n`,
@@ -206,6 +216,8 @@ async function runScan(options: {
       }
     }
   } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
     if (runtime) {
       await runtime.repository.close().catch(() => undefined);
     } else {

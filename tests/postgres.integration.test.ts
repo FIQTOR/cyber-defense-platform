@@ -142,6 +142,51 @@ test(
       assert.equal(cancelled?.job.status, 'cancelled');
       assert.equal((await repository.requestCancel(cancellable.job.id, new Date()))?.changed, false);
 
+      // A superseded attempt cannot overwrite the newer attempt.
+      await runtime.scanService.enqueue({
+        profileId: 'fake',
+        target,
+        source: 'cli',
+        requestedBy: 'pg-superseded-test',
+      });
+      const firstAttempt = await repository.claimNextJob(new Date(Date.now() + 50_000));
+      assert.ok(firstAttempt);
+      assert.equal(firstAttempt.status, 'running');
+      const expiredAt = new Date(Date.parse(firstAttempt.startedAt!) + 300_001);
+      assert.equal(await repository.recoverStaleJobs(expiredAt, 300_000), 1);
+      const secondAttempt = await repository.claimNextJob(expiredAt);
+      assert.equal(secondAttempt?.id, firstAttempt.id);
+      assert.equal(secondAttempt?.attempts, firstAttempt.attempts + 1);
+      await assert.rejects(
+        repository.finishJobAttempt(firstAttempt.id, {
+          attempts: firstAttempt.attempts,
+          status: 'succeeded',
+          resultSummary: {
+            findingCount: 0,
+            newFindings: 0,
+            reopenedFindings: 0,
+            resolvedFindings: 0,
+            artifacts: [],
+          },
+          now: expiredAt,
+        }),
+        /no longer the active attempt/,
+      );
+      assert.equal((await repository.getJob(firstAttempt.id))?.status, 'running');
+      const finishedSecond = await repository.finishJobAttempt(secondAttempt!.id, {
+        attempts: secondAttempt!.attempts,
+        status: 'succeeded',
+        resultSummary: {
+          findingCount: 0,
+          newFindings: 0,
+          reopenedFindings: 0,
+          resolvedFindings: 0,
+          artifacts: [],
+        },
+        now: new Date(expiredAt.getTime() + 1000),
+      });
+      assert.equal(finishedSecond.status, 'succeeded');
+
       // Schedules.
       const base = new Date();
       const schedule = await runtime.scanService.createSchedule({
@@ -189,6 +234,33 @@ test(
       const succeededJobs = await repository.listJobs({ status: 'succeeded', limit: 2 });
       assert.equal(succeededJobs.length, 2);
       assert.ok(succeededJobs.every((job) => job.status === 'succeeded'));
+
+      // Cancel the earlier queued scheduled job so the next claim targets fake-exit.
+      await repository.requestCancel(scheduledJob.id, new Date());
+
+      // Stale running-job lease recovery.
+      const staleQueued = await runtime.scanService.enqueue({
+        profileId: 'fake-exit',
+        target,
+        source: 'cli',
+        requestedBy: 'pg-stale-test',
+      });
+      const claimedStale = await repository.claimNextJob(new Date(Date.now() + 30_000_000));
+      assert.ok(claimedStale);
+      assert.equal(claimedStale.id, staleQueued.job.id);
+      assert.equal(claimedStale.status, 'running');
+      const heartbeatAt = new Date(Date.parse(claimedStale.startedAt!) + 1000);
+      await repository.heartbeatJob(claimedStale.id, heartbeatAt);
+      assert.equal(await repository.recoverStaleJobs(new Date(heartbeatAt.getTime() + 299_999), 300_000), 0);
+      assert.equal((await repository.getJob(claimedStale.id))?.status, 'running');
+      assert.equal(await repository.recoverStaleJobs(new Date(heartbeatAt.getTime() + 300_001), 300_000), 1);
+      const recoveredStale = await repository.getJob(claimedStale.id);
+      assert.ok(recoveredStale);
+      assert.equal(recoveredStale.status, 'failed');
+      assert.equal(recoveredStale.errorCode, 'WORKER_LOST');
+      assert.equal(recoveredStale.attempts, 1);
+      const staleLogs = await repository.listJobLogs(claimedStale.id);
+      assert.ok(staleLogs.some((entry) => /heartbeat expired/i.test(entry.message)));
 
       await repository.ping();
     } finally {

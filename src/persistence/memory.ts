@@ -53,6 +53,7 @@ export class MemoryRepository implements PlatformRepository {
   private readonly findings = new Map<string, Finding>();
   private readonly findingHistory: FindingHistoryEntry[] = [];
   private readonly schedules = new Map<string, Schedule>();
+  private readonly heartbeats = new Map<string, string>();
   private logSequence = 0;
   private historySequence = 0;
 
@@ -125,14 +126,67 @@ export class MemoryRepository implements PlatformRepository {
     if (!job) {
       return null;
     }
+    const nowIso = iso(now);
     job.status = 'running';
     job.attempts += 1;
-    job.startedAt = iso(now);
+    job.startedAt = nowIso;
     job.finishedAt = null;
     job.errorCode = null;
     job.errorMessage = null;
-    job.updatedAt = iso(now);
+    job.updatedAt = nowIso;
+    this.heartbeats.set(job.id, nowIso);
     return clone(job);
+  }
+
+  async heartbeatJob(jobId: string, now: Date): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (job?.status === 'running') {
+      this.heartbeats.set(jobId, iso(now));
+    }
+  }
+
+  async recoverStaleJobs(now: Date, staleAfterMs: number): Promise<number> {
+    const nowIso = iso(now);
+    const cutoff = now.getTime() - staleAfterMs;
+    let recovered = 0;
+    for (const job of this.jobs.values()) {
+      if (job.status !== 'running') {
+        continue;
+      }
+      const heartbeat = this.heartbeats.get(job.id) ?? job.startedAt ?? job.updatedAt;
+      if (Date.parse(heartbeat) >= cutoff) {
+        continue;
+      }
+      let logMessage: string;
+      if (job.cancelRequestedAt) {
+        job.status = 'cancelled';
+        job.finishedAt = nowIso;
+        job.errorCode = 'CANCELLED';
+        job.errorMessage = 'Cancelled after worker loss';
+        logMessage = 'Worker heartbeat expired; job marked cancelled';
+      } else if (job.attempts >= job.maxRetries + 1) {
+        job.status = 'failed';
+        job.finishedAt = nowIso;
+        job.errorCode = 'WORKER_LOST';
+        job.errorMessage = 'Worker heartbeat expired during the final attempt';
+        logMessage = 'Worker heartbeat expired during the final attempt; job failed';
+      } else {
+        job.status = 'queued';
+        job.scheduledAt = nowIso;
+        job.startedAt = null;
+        job.finishedAt = null;
+        job.errorCode = 'WORKER_LOST';
+        job.errorMessage = 'Worker heartbeat expired; job queued for retry';
+        job.resultSummary = null;
+        logMessage = 'Worker heartbeat expired; job queued for retry';
+      }
+      job.updatedAt = nowIso;
+      this.heartbeats.delete(job.id);
+      this.logSequence += 1;
+      this.logs.push({ id: this.logSequence, jobId: job.id, ts: nowIso, level: 'warn', message: logMessage });
+      recovered += 1;
+    }
+    return recovered;
   }
 
   async finishJobAttempt(jobId: string, outcome: JobAttemptOutcome): Promise<Job> {
@@ -140,7 +194,11 @@ export class MemoryRepository implements PlatformRepository {
     if (!job) {
       throw new Error(`Job not found: ${jobId}`);
     }
+    if (job.status !== 'running' || job.attempts !== outcome.attempts) {
+      throw new Error(`Job ${jobId} attempt ${outcome.attempts} is no longer the active attempt`);
+    }
     const now = iso(outcome.now);
+    this.heartbeats.delete(jobId);
     job.updatedAt = now;
     job.errorCode = outcome.errorCode ?? null;
     job.errorMessage = outcome.errorMessage ?? null;
@@ -149,6 +207,7 @@ export class MemoryRepository implements PlatformRepository {
       job.scheduledAt = iso(outcome.retryAt ?? outcome.now);
       job.startedAt = null;
       job.finishedAt = null;
+      job.resultSummary = null;
       return clone(job);
     }
     job.status = outcome.status;
@@ -178,6 +237,7 @@ export class MemoryRepository implements PlatformRepository {
       job.finishedAt = nowIso;
       job.errorCode = 'CANCELLED';
       job.errorMessage = 'Cancelled by operator';
+      this.heartbeats.delete(jobId);
       changed = true;
     }
     job.updatedAt = nowIso;
@@ -238,6 +298,7 @@ export class MemoryRepository implements PlatformRepository {
 
     const updated: Finding = {
       ...existing,
+      correlationKey: incoming.correlationKey,
       title: incoming.title,
       description: incoming.description,
       cwe: [...incoming.cwe],
@@ -430,7 +491,11 @@ export class MemoryRepository implements PlatformRepository {
       return false;
     }
     schedule.lastRunAt = iso(now);
-    schedule.lastJobId = lastJobId;
+    if (lastJobId !== null) {
+      // Match PostgreSQL: a failed or duplicate enqueue must not erase the
+      // last job id from an earlier successful run.
+      schedule.lastJobId = lastJobId;
+    }
     schedule.nextRunAt = iso(nextRunAt);
     schedule.updatedAt = iso(now);
     return true;

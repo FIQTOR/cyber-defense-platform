@@ -358,6 +358,7 @@ export class PostgresRepository implements PlatformRepository {
          finished_at = NULL,
          error_code = NULL,
          error_message = NULL,
+         heartbeat_at = $1,
          updated_at = $1
        FROM next_job
        WHERE jobs.id = next_job.id
@@ -367,7 +368,96 @@ export class PostgresRepository implements PlatformRepository {
     return result.rows[0] ? mapJob(result.rows[0]) : null;
   }
 
+  async heartbeatJob(jobId: string, now: Date): Promise<void> {
+    if (!isUuid(jobId)) {
+      return;
+    }
+    await this.pool.query(
+      `UPDATE jobs SET heartbeat_at = $2 WHERE id = $1 AND status = 'running'`,
+      [jobId, now],
+    );
+  }
+
+  async recoverStaleJobs(now: Date, staleAfterMs: number): Promise<number> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const cutoff = new Date(now.getTime() - staleAfterMs);
+      const selected = await client.query<JobRow>(
+        `SELECT * FROM jobs
+         WHERE status = 'running'
+           AND COALESCE(heartbeat_at, started_at, updated_at) < $1
+         ORDER BY COALESCE(heartbeat_at, started_at, updated_at), id
+         LIMIT 100
+         FOR UPDATE SKIP LOCKED`,
+        [cutoff],
+      );
+      const nowIso = now.toISOString();
+      for (const row of selected.rows) {
+        const job = mapJob(row);
+        let status: JobStatus;
+        let errorCode: string;
+        let errorMessage: string;
+        let logMessage: string;
+        if (job.cancelRequestedAt) {
+          status = 'cancelled';
+          errorCode = 'CANCELLED';
+          errorMessage = 'Cancelled after worker loss';
+          logMessage = 'Worker heartbeat expired; job marked cancelled';
+        } else if (job.attempts >= job.maxRetries + 1) {
+          status = 'failed';
+          errorCode = 'WORKER_LOST';
+          errorMessage = 'Worker heartbeat expired during the final attempt';
+          logMessage = 'Worker heartbeat expired during the final attempt; job failed';
+        } else {
+          status = 'queued';
+          errorCode = 'WORKER_LOST';
+          errorMessage = 'Worker heartbeat expired; job queued for retry';
+          logMessage = 'Worker heartbeat expired; job queued for retry';
+        }
+        const isQueued = status === 'queued';
+        await client.query(
+          `UPDATE jobs SET
+             status = $2,
+             scheduled_at = $3,
+             started_at = $4,
+             finished_at = $5,
+             error_code = $6,
+             error_message = $7,
+             heartbeat_at = NULL,
+             result_summary = NULL,
+             updated_at = $8
+           WHERE id = $1`,
+          [
+            job.id,
+            status,
+            isQueued ? nowIso : job.scheduledAt,
+            isQueued ? null : job.startedAt,
+            isQueued ? null : nowIso,
+            errorCode,
+            errorMessage,
+            now,
+          ],
+        );
+        await client.query(
+          `INSERT INTO job_logs (job_id, ts, level, message) VALUES ($1, $2, 'warn', $3)`,
+          [job.id, now, logMessage],
+        );
+      }
+      await client.query('COMMIT');
+      return selected.rows.length;
+    } catch (error) {
+      await safeRollback(client);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async finishJobAttempt(jobId: string, outcome: JobAttemptOutcome): Promise<Job> {
+    if (!isUuid(jobId)) {
+      throw new Error(`Job not found: ${jobId}`);
+    }
     let result;
     if (outcome.status === 'queued') {
       result = await this.pool.query<JobRow>(
@@ -379,9 +469,17 @@ export class PostgresRepository implements PlatformRepository {
            error_code = $3,
            error_message = $4,
            result_summary = NULL,
+           heartbeat_at = NULL,
            updated_at = $5
-         WHERE id = $1 RETURNING *`,
-        [jobId, outcome.retryAt ?? outcome.now, outcome.errorCode ?? null, outcome.errorMessage ?? null, outcome.now],
+         WHERE id = $1 AND status = 'running' AND attempts = $6 RETURNING *`,
+        [
+          jobId,
+          outcome.retryAt ?? outcome.now,
+          outcome.errorCode ?? null,
+          outcome.errorMessage ?? null,
+          outcome.now,
+          outcome.attempts,
+        ],
       );
     } else {
       result = await this.pool.query<JobRow>(
@@ -391,8 +489,9 @@ export class PostgresRepository implements PlatformRepository {
            error_code = $4,
            error_message = $5,
            result_summary = $6::jsonb,
+           heartbeat_at = NULL,
            updated_at = $3
-         WHERE id = $1 RETURNING *`,
+         WHERE id = $1 AND status = 'running' AND attempts = $7 RETURNING *`,
         [
           jobId,
           outcome.status,
@@ -400,12 +499,13 @@ export class PostgresRepository implements PlatformRepository {
           outcome.errorCode ?? null,
           outcome.errorMessage ?? null,
           outcome.resultSummary ? JSON.stringify(outcome.resultSummary) : null,
+          outcome.attempts,
         ],
       );
     }
     const row = result.rows[0];
     if (!row) {
-      throw new Error(`Job not found: ${jobId}`);
+      throw new Error(`Job ${jobId} attempt ${outcome.attempts} is no longer the active attempt`);
     }
     return mapJob(row);
   }
@@ -450,7 +550,8 @@ export class PostgresRepository implements PlatformRepository {
       const updated = await client.query<JobRow>(
         `UPDATE jobs SET
            status = $2, cancel_requested_at = $3, finished_at = $4,
-           error_code = $5, error_message = $6, updated_at = $7
+           error_code = $5, error_message = $6, updated_at = $7,
+           heartbeat_at = CASE WHEN $2 = 'running' THEN heartbeat_at ELSE NULL END
          WHERE id = $1 RETURNING *`,
         [jobId, status, cancelRequestedAt, finishedAt, errorCode, errorMessage, now],
       );
@@ -581,7 +682,7 @@ export class PostgresRepository implements PlatformRepository {
 
       const updated = await client.query<FindingRow>(
         `UPDATE findings SET
-           title = $2, description = $3, cwe = $4, cve = $5, asset = $6, file = $7, line = $8,
+           correlation_key = $23, title = $2, description = $3, cwe = $4, cve = $5, asset = $6, file = $7, line = $8,
            endpoint = $9, severity = $10, confidence = $11, evidence = $12::jsonb,
            detected_at = $13, last_seen_at = $14, remediation = $15,
            verification_status = $16, status = $17, asvs = $18, refs = $19,
@@ -610,6 +711,7 @@ export class PostgresRepository implements PlatformRepository {
           incoming.scopeKey,
           incoming.profileId,
           incoming.lastJobId,
+          incoming.correlationKey,
         ],
       );
       const updatedRow = updated.rows[0];
@@ -988,5 +1090,5 @@ async function safeRollback(client: PoolClient): Promise<void> {
 }
 
 export function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }

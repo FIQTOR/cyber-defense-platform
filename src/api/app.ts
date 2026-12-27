@@ -94,6 +94,12 @@ function requiredString(body: Record<string, unknown>, name: string): string {
 function parseLimitOffset(query: unknown): { limit: number; offset: number } {
   const rawLimit = queryValue(query, 'limit');
   const rawOffset = queryValue(query, 'offset');
+  if (rawLimit !== undefined && !/^\d+$/.test(rawLimit)) {
+    throw badRequest('INVALID_QUERY', 'limit must be an integer from 1 to 200');
+  }
+  if (rawOffset !== undefined && !/^\d+$/.test(rawOffset)) {
+    throw badRequest('INVALID_QUERY', 'offset must be a non-negative integer');
+  }
   const limit = rawLimit === undefined ? 50 : Number(rawLimit);
   const offset = rawOffset === undefined ? 0 : Number(rawOffset);
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
@@ -105,10 +111,16 @@ function parseLimitOffset(query: unknown): { limit: number; offset: number } {
   return { limit, offset };
 }
 
+const ISO_DATE_PATTERN =
+  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
+
 function parseDateQuery(query: unknown, name: string): Date | undefined {
   const value = queryValue(query, name);
   if (value === undefined) {
     return undefined;
+  }
+  if (!ISO_DATE_PATTERN.test(value)) {
+    throw badRequest('INVALID_QUERY', `${name} must be an ISO date or date-time`);
   }
   const parsed = Date.parse(value);
   if (Number.isNaN(parsed)) {
@@ -316,14 +328,25 @@ export function buildApp(deps: ApiDependencies): FastifyInstance {
       if (path.basename(artifact.name) !== artifact.name || path.basename(request.params.name) !== request.params.name) {
         throw notFound('ARTIFACT_NOT_FOUND', 'Artifact not found');
       }
-      const filePath = path.join(config.artifactDir, 'artifacts', job.id, artifact.name);
+      const artifactDir = path.join(config.artifactDir, 'artifacts', job.id);
+      const filePath = path.join(artifactDir, artifact.name);
       let content: Buffer;
       try {
-        content = await fs.readFile(filePath);
+        const stats = await fs.lstat(filePath);
+        if (!stats.isFile()) {
+          throw notFound('ARTIFACT_NOT_FOUND', 'Artifact file is not available');
+        }
+        const realDir = await fs.realpath(artifactDir);
+        const realFile = await fs.realpath(filePath);
+        if (realFile !== realDir && !realFile.startsWith(`${realDir}${path.sep}`)) {
+          throw notFound('ARTIFACT_NOT_FOUND', 'Artifact file is not available');
+        }
+        content = await fs.readFile(realFile);
       } catch {
         throw notFound('ARTIFACT_NOT_FOUND', 'Artifact file is not available');
       }
-      reply.header('Content-Disposition', `attachment; filename="${artifact.name}"`);
+      const safeHeaderName = artifact.name.replace(/[\r\n"\\]/g, '_');
+      reply.header('Content-Disposition', `attachment; filename="${safeHeaderName}"`);
       return reply.type(artifact.mediaType).send(content);
     },
   );

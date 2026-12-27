@@ -1,5 +1,6 @@
 import { badRequest, notFound } from '../core/errors.js';
 import { sha256Hex } from '../core/findings.js';
+import { sanitizeText, stripControlCharacters } from '../core/redaction.js';
 import type { AppConfig } from '../core/config.js';
 import type {
   FindingFilter,
@@ -130,14 +131,15 @@ export class ScanService {
         `status must be one of: ${FINDING_STATUSES.join(', ')}`,
       );
     }
-    const actor = input.actor.trim();
+    const actor = stripControlCharacters(input.actor).trim();
     if (actor.length === 0 || actor.length > 100) {
       throw badRequest('INVALID_ACTOR', 'actor must be 1 to 100 characters');
     }
-    const note = (input.note ?? '').trim();
-    if (note.length > 2000) {
+    const rawNote = (input.note ?? '').trim();
+    if (rawNote.length > 2000) {
       throw badRequest('INVALID_NOTE', 'note must be at most 2000 characters');
     }
+    const note = rawNote.length > 0 ? sanitizeText(rawNote, 2000) : '';
     if ((input.status === 'false_positive' || input.status === 'accepted_risk') && note.length === 0) {
       throw badRequest('NOTE_REQUIRED', `A note is required when status is ${input.status}`);
     }

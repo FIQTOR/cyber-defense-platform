@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { FindingDraft, TargetKind, ToolMetadata } from '../core/types.js';
 import {
   asNumber,
+  asPositiveLine,
   asRecord,
   asString,
   ensureArray,
@@ -78,8 +79,8 @@ export class GitleaksAdapter implements ToolAdapter {
       const ruleId = asString(finding.RuleID, 'gitleaks-rule');
       const description = asString(finding.Description, `Potential secret matched rule ${ruleId}`);
       const file = asString(finding.File);
-      const startLine = asNumber(finding.StartLine);
-      const endLine = asNumber(finding.EndLine);
+      const startLine = asPositiveLine(finding.StartLine);
+      const endLine = asPositiveLine(finding.EndLine);
       const commit = asString(finding.Commit);
       const tags = stringArray(finding.Tags);
       const toolFingerprint = asString(finding.Fingerprint);

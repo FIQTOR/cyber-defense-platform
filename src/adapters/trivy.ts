@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { FindingDraft, TargetKind, ToolMetadata } from '../core/types.js';
 import {
-  asNumber,
+  asPositiveLine,
   asRecord,
   asString,
   ensureObject,
@@ -19,7 +19,9 @@ import {
   normalizeSeverity,
 } from '../core/findings.js';
 
-const ALLOWED_SCANNERS = ['vuln', 'misconfig', 'secret', 'license'] as const;
+// Trivy also has a license scanner, but this adapter does not parse its output,
+// so it is rejected instead of silently dropping findings.
+const ALLOWED_SCANNERS = ['vuln', 'misconfig', 'secret'] as const;
 
 function validScanners(value: string): string {
   const parts = value.split(',').map((part) => part.trim());
@@ -173,7 +175,7 @@ export class TrivyAdapter implements ToolAdapter {
             ? `Upgrade ${packageName} from ${installedVersion} to ${fixedVersion} or a later fixed version.`
             : `No fixed version is listed for ${vulnerabilityId} in ${packageName}. Apply available mitigations and track the advisory.`,
           verificationStatus: 'unverified',
-          references: trivyReferences([vuln.PrimaryURL, vuln.VendorIDs]),
+          references: trivyReferences([vuln.PrimaryURL, vuln.References, vuln.VendorIDs]),
           dedupeHint: `${vulnerabilityId}|${packageName}|${installedVersion}`,
         });
       }
@@ -184,7 +186,7 @@ export class TrivyAdapter implements ToolAdapter {
         const id = asString(misconfig.ID, 'TRIVY-MISCONFIG');
         const avdId = asString(misconfig.AVDID);
         const cause = asRecord(misconfig.CauseMetadata);
-        const startLine = asNumber(cause.StartLine);
+        const startLine = asPositiveLine(cause.StartLine);
         const title = asString(misconfig.Title, id).trim() || id;
         const message = asString(misconfig.Message, title).trim();
         const resolution = asString(misconfig.Resolution).trim();
@@ -223,8 +225,8 @@ export class TrivyAdapter implements ToolAdapter {
         const secret = asRecord(item);
         const ruleId = asString(secret.RuleID, 'trivy-secret');
         const title = asString(secret.Title, ruleId).trim() || ruleId;
-        const startLine = asNumber(secret.StartLine);
-        const endLine = asNumber(secret.EndLine);
+        const startLine = asPositiveLine(secret.StartLine);
+        const endLine = asPositiveLine(secret.EndLine);
         const category = asString(secret.Category) || 'Secret';
         findings.push({
           tool: 'trivy',

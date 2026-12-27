@@ -35,26 +35,76 @@ test('redaction removes common secret shapes and control characters', () => {
   assert.equal(redactText('a'.repeat(100), 10), `${'a'.repeat(10)}…[truncated]`);
   assert.equal(redactText('password=supersecret'), 'password=[REDACTED]');
   assert.equal(redactText('password=[REDACTED]'), 'password=[REDACTED]');
-  assert.equal(redactText(redactText('login password=supersecret ok')), 'login password=[REDACTED] ok');
+  assert.equal(redactText('login password=supersecret ok'), 'login password=[REDACTED] ok');
+  assert.equal(redactText('login password=supersecret ok', 4000), 'login password=[REDACTED] ok');
+  assert.equal(redactText('password="correct horse battery staple"'), 'password="[REDACTED]"');
+  assert.equal(redactText("client_secret: 'two words here'"), 'client_secret: \'[REDACTED]\'');
+  const jsonSecret = '{"password": "my secret passphrase", "user": "alice"}';
+  assert.ok(!redactText(jsonSecret).includes('my secret passphrase'));
+  assert.ok(redactText(jsonSecret).includes('"user": "alice"'));
+  const escapedQuoteSecret = '{"password": "part one \\" hidden part two"}';
+  assert.ok(!redactText(escapedQuoteSecret).includes('hidden part two'));
+  for (const input of [
+    ...inputs,
+    jsonSecret,
+    'password="correct horse battery staple"',
+    escapedQuoteSecret,
+  ]) {
+    const once = redactText(input);
+    assert.equal(redactText(once), once, `redaction must be idempotent: ${input}`);
+  }
   assert.equal(stripControlCharacters('a\u0000b\u001fc'), 'abc');
   assert.equal(sanitizeText('hello\nworld', 100), 'hello\nworld');
+
+  // Non-HTTP URLs and expanded query secret params.
+  const dbUrl = 'postgresql://cdp:dbpass123@db.internal:5432/cdp';
+  assert.ok(!redactText(dbUrl).includes('dbpass123'));
+  assert.ok(redactText(dbUrl).includes('postgresql://[REDACTED]@db.internal:5432/cdp'));
+  const accessTokenUrl = 'https://example.test/cb?access_token=tok123&refresh_token=ref456&ok=1';
+  assert.ok(!redactText(accessTokenUrl).includes('tok123'));
+  assert.ok(!redactText(accessTokenUrl).includes('ref456'));
+  assert.ok(redactText(accessTokenUrl).includes('ok=1'));
 });
 
 test('sanitizeEvidence removes sensitive keys, nested values, and bounds size', () => {
   const evidence = sanitizeEvidence({
     raw: 'RAW_SECRET',
-    nested: { password: 'hunter2', safe: 'ok', token: 'abc' },
+    password: 123456,
+    token: true,
+    nested: {
+      password: 987654,
+      safe: 'ok',
+      token: 'abc',
+      authorization: { header: 'Bearer secret' },
+      line: 'secret source line',
+      location: { line: 42 },
+    },
     fullLog: 'login password=supersecret succeeded',
     list: Array.from({ length: 40 }, (_, index) => `item-${index}`),
     deep: { a: { b: { c: { d: { e: 'too deep' } } } } },
   });
   assert.equal(evidence.raw, '[REDACTED]');
+  assert.equal(evidence.password, '[REDACTED]');
+  assert.equal(evidence.token, '[REDACTED]');
   const nested = evidence.nested as Record<string, unknown>;
   assert.equal(nested.password, '[REDACTED]');
   assert.equal(nested.safe, 'ok');
   assert.equal(nested.token, '[REDACTED]');
+  assert.equal(nested.authorization, '[REDACTED]');
+  assert.equal(nested.line, '[REDACTED]');
+  assert.deepEqual(nested.location, { line: 42 });
   assert.ok(!String(evidence.fullLog).includes('supersecret'));
   assert.equal((evidence.list as unknown[]).length, 25);
+
+  const withDateAndProto = sanitizeEvidence(
+    JSON.parse('{"createdAt":"ok","__proto__":{"polluted":true}}') as Record<string, unknown>,
+  );
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(
+    sanitizeEvidence({ ts: new Date('2026-01-01T00:00:00.000Z') }).ts,
+    '2026-01-01T00:00:00.000Z',
+  );
+  assert.equal(withDateAndProto.createdAt, 'ok');
 });
 
 test('identifier and severity normalization helpers', () => {
@@ -105,6 +155,9 @@ test('buildFinding validates input and creates stable fingerprints but unique ID
   const second = buildFinding(draft, ['V1.2.4'], context);
   assert.notEqual(first.id, second.id);
   assert.equal(first.fingerprint, second.fingerprint);
+  const orderedA = buildFinding(makeDraft({ cve: ['CVE-2024-9999', 'CVE-2023-0001'] }), [], context);
+  const orderedB = buildFinding(makeDraft({ cve: ['CVE-2023-0001', 'CVE-2024-9999'] }), [], context);
+  assert.equal(orderedA.correlationKey, orderedB.correlationKey);
   assert.equal(first.status, 'open');
   assert.equal(first.verificationStatus, 'unverified');
   assert.deepEqual(first.cwe, ['CWE-89']);
@@ -173,6 +226,7 @@ test('target validation rejects escapes, bad URLs, bad images, and non-Git repos
 test('configuration loader requires secrets and validates bounds', () => {
   const cwd = makeTempDir();
   assert.throws(() => loadConfig({}, { cwd }), /API_AUTH_TOKEN/);
+  assert.throws(() => loadConfig({ API_AUTH_TOKEN: ' '.repeat(32), DATABASE_URL: 'postgres://x' }, { cwd }), /API_AUTH_TOKEN/);
   assert.throws(
     () => loadConfig({ API_AUTH_TOKEN: 'a'.repeat(32) }, { cwd }),
     /DATABASE_URL/,
@@ -195,7 +249,22 @@ test('configuration loader requires secrets and validates bounds', () => {
   assert.deepEqual(config.allowedHosts, ['example.test', '*.example.test']);
   assert.deepEqual(config.allowedRegistries, ['ghcr.io']);
   assert.equal(config.workerConcurrency, 4);
+  assert.equal(config.workerHeartbeatMs, 10000);
+  assert.equal(config.staleJobMs, 300000);
   assert.equal(config.logLevel, 'debug');
+  assert.throws(
+    () =>
+      loadConfig(
+        {
+          DATABASE_URL: 'postgres://x',
+          API_AUTH_TOKEN: 'a'.repeat(32),
+          WORKER_HEARTBEAT_MS: '10000',
+          STALE_JOB_MS: '15000',
+        },
+        { cwd },
+      ),
+    /at least twice/,
+  );
   assert.throws(
     () => loadConfig({ DATABASE_URL: 'postgres://x', API_AUTH_TOKEN: 'a'.repeat(32), API_PORT: '70000' }, { cwd }),
     /API_PORT/,

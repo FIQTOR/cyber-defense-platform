@@ -14,6 +14,7 @@ ENV NODE_ENV=production
 ENV HOME=/tmp
 ENV XDG_CACHE_HOME=/tmp/.cache
 ENV TMPDIR=/tmp
+ENV TRIVY_CACHE_DIR=/app/artifacts/trivy-cache
 WORKDIR /app
 RUN groupadd --system --gid 10001 cdp \
   && useradd --system --uid 10001 --gid cdp --home-dir /app --shell /usr/sbin/nologin cdp \

@@ -31,13 +31,14 @@ if [[ -e "$destination" ]]; then
   fi
 fi
 
-escaped_platform_root="${platform_root//\"/\\\"}"
+escaped_platform_root="${platform_root//\'/\'\\\'\'}"
 cat > "$destination" <<EOF
 #!/usr/bin/env bash
 # CDP pre-commit wrapper. Reinstall with scripts/install-git-hooks.sh after moving the platform.
 set -euo pipefail
-export CDP_ROOT="\${CDP_ROOT:-${escaped_platform_root}}"
-exec "${escaped_platform_root}/scripts/pre-commit.sh" "\$@"
+_cdp_default_root='${escaped_platform_root}'
+export CDP_ROOT="\${CDP_ROOT:-\$_cdp_default_root}"
+exec "\$_cdp_default_root/scripts/pre-commit.sh" "\$@"
 EOF
 chmod 0755 "$destination"
 echo "Installed CDP pre-commit hook at $destination"

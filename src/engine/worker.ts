@@ -10,6 +10,8 @@ export interface WorkerDependencies {
   logger: Logger;
   concurrency: number;
   pollMs: number;
+  heartbeatMs: number;
+  staleJobMs: number;
   retryBaseMs: number;
   cancelPollMs?: number;
   now?: () => Date;
@@ -79,7 +81,9 @@ export class Worker {
    * Returns the number of jobs claimed.
    */
   async tick(now: Date = this.now()): Promise<number> {
-    if (this.stopping) {
+    if (this.stopping || this.tickPromise) {
+      // Never run two claim passes at once. Overlapping passes can each see a
+      // free slot and claim more jobs than the configured concurrency.
       return 0;
     }
     const promise = this.tickInternal(now);
@@ -94,6 +98,7 @@ export class Worker {
   }
 
   private async tickInternal(now: Date): Promise<number> {
+    await this.recoverStale(now);
     let claimed = 0;
     while (!this.stopping && this.activeTasks.size < this.deps.concurrency) {
       const job = await this.deps.repository.claimNextJob(now);
@@ -118,11 +123,27 @@ export class Worker {
 
   /** Claim and fully process one job. Intended for CLI use and deterministic tests. */
   async runOnce(now: Date = this.now()): Promise<Job | null> {
+    // CLI-only users have no background worker. Recover expired leases here too
+    // so one crashed CLI run cannot block the same scan forever.
+    await this.recoverStale(now);
     const job = await this.deps.repository.claimNextJob(now);
     if (!job) {
       return null;
     }
-    return this.runClaimed(job);
+    const task = this.runClaimed(job);
+    this.activeTasks.add(task);
+    try {
+      return await task;
+    } finally {
+      this.activeTasks.delete(task);
+    }
+  }
+
+  private async recoverStale(now: Date): Promise<void> {
+    const recovered = await this.deps.repository.recoverStaleJobs(now, this.deps.staleJobMs);
+    if (recovered > 0) {
+      this.deps.logger.warn('Recovered stale running jobs', { count: recovered });
+    }
   }
 
   private async runClaimed(job: Job): Promise<Job> {
@@ -143,6 +164,15 @@ export class Worker {
         .catch(() => undefined);
     }, monitorMs);
     monitor.unref?.();
+    const heartbeat = setInterval(() => {
+      void this.deps.repository.heartbeatJob(job.id, this.now()).catch((error: unknown) => {
+        this.deps.logger.warn('Job heartbeat failed', {
+          jobId: job.id,
+          error: this.errorText(error),
+        });
+      });
+    }, Math.max(100, this.deps.heartbeatMs));
+    heartbeat.unref?.();
 
     let result: AttemptResult;
     try {
@@ -156,6 +186,7 @@ export class Worker {
       };
     } finally {
       clearInterval(monitor);
+      clearInterval(heartbeat);
       this.controllers.delete(job.id);
     }
 
@@ -172,10 +203,11 @@ export class Worker {
 
     switch (result.kind) {
       case 'success':
-        outcome = { status: 'succeeded', resultSummary: result.summary, now };
+        outcome = { attempts: job.attempts, status: 'succeeded', resultSummary: result.summary, now };
         break;
       case 'cancelled':
         outcome = {
+          attempts: job.attempts,
           status: 'cancelled',
           errorCode: 'CANCELLED',
           errorMessage: 'Cancelled by operator',
@@ -184,6 +216,7 @@ export class Worker {
         break;
       case 'shutdown':
         outcome = {
+          attempts: job.attempts,
           status: 'queued',
           errorCode: 'WORKER_SHUTDOWN',
           errorMessage: 'Worker stopped during the attempt',
@@ -195,6 +228,7 @@ export class Worker {
       case 'timeout':
         if (canRetry) {
           outcome = {
+            attempts: job.attempts,
             status: 'queued',
             errorCode: 'TIMEOUT',
             errorMessage: result.message,
@@ -204,6 +238,7 @@ export class Worker {
           retryMessage = `${result.message}. Retry ${job.attempts} of ${job.maxRetries} scheduled.`;
         } else {
           outcome = {
+            attempts: job.attempts,
             status: 'timed_out',
             errorCode: 'TIMEOUT',
             errorMessage: result.message,
@@ -216,6 +251,7 @@ export class Worker {
         const failure = result as Extract<AttemptResult, { kind: 'failure' }>;
         if (failure.retryable && canRetry) {
           outcome = {
+            attempts: job.attempts,
             status: 'queued',
             errorCode: failure.code,
             errorMessage: failure.message,
@@ -225,6 +261,7 @@ export class Worker {
           retryMessage = `${failure.message}. Retry ${job.attempts} of ${job.maxRetries} scheduled.`;
         } else {
           outcome = {
+            attempts: job.attempts,
             status: 'failed',
             errorCode: failure.code,
             errorMessage: failure.message,

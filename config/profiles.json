@@ -3,14 +3,14 @@
     {
       "id": "sast",
       "title": "Semgrep SAST",
-      "description": "Static application security testing. Config is controlled by SEMGREP_CONFIG or options.config.",
+      "description": "Static application security testing. Config comes from options.config, then SEMGREP_CONFIG, then p/default.",
       "tool": "semgrep",
       "targetKind": "path",
       "category": "source-code",
       "timeoutMs": 900000,
       "maxRetries": 1,
       "autoResolve": true,
-      "options": { "config": "p/default" }
+      "options": {}
     },
     {
       "id": "secrets-git",

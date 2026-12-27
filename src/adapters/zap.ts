@@ -93,10 +93,8 @@ export class ZapAdapter implements ToolAdapter {
         const name = asString(alert.alert, asString(alert.name, `ZAP alert ${pluginId}`));
         const riskCode = asString(alert.riskcode);
         const confidenceRaw = alert.confidence;
-        const confidence =
-          typeof confidenceRaw === 'string' && CONFIDENCE_CODES[confidenceRaw]
-            ? CONFIDENCE_CODES[confidenceRaw]
-            : normalizeConfidence(confidenceRaw);
+        const confidenceKey = asString(confidenceRaw);
+        const confidence = CONFIDENCE_CODES[confidenceKey] ?? normalizeConfidence(confidenceRaw);
         const riskdesc = asString(alert.riskdesc);
         const description = stripHtml(asString(alert.desc));
         const solution = stripHtml(asString(alert.solution));

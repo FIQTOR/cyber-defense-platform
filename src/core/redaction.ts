@@ -1,9 +1,14 @@
 export const REDACTED = '[REDACTED]';
 
-const SENSITIVE_KEY = /^(raw|rawv2|secret|match|password|passwd|pwd|token|access_token|refresh_token|api_key|apikey|authorization|private_key|privatekey|client_secret|line)$/i;
+const SECRET_KEY = /^(raw|rawv2|secret|match|password|passwd|pwd|token|access_token|refresh_token|api_key|apikey|authorization|private_key|privatekey|client_secret)$/i;
+const LINE_CONTENT_KEY = /^line$/i;
 
 const KEY_VALUE_SECRET =
   /(["']?(?:password|passwd|pwd|secret|client[_-]?secret|token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|private[_-]?key|authorization)["']?\s*[:=]\s*)(["']?)([^"'\s,;}\[\]]{3,})\2/gi;
+
+// Quoted values can contain spaces, for example password="correct horse battery staple".
+const QUOTED_KEY_VALUE_SECRET =
+  /(["']?(?:password|passwd|pwd|secret|client[_-]?secret|token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|private[_-]?key|authorization)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\]){1,2000}"|'(?:\\.|[^'\\]){1,2000}')/gi;
 
 const TOKEN_PATTERNS: RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
@@ -29,13 +34,17 @@ export function redactText(input: string, maxLength = 4000): string {
     `$1$2 ${REDACTED}`,
   );
   output = output.replace(
-    /(https?:\/\/)([^/\s:@]+)(?::[^/\s@]*)?@/gi,
+    /([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+)(?::[^/\s@]*)?@/gi,
     `$1${REDACTED}@`,
   );
   output = output.replace(
-    /([?&](?:token|key|api_key|apikey|secret|password|sig|signature)=)[^&#\s]+/gi,
+    /([?&](?:token|access_token|refresh_token|key|api_key|apikey|secret|client_secret|password|passwd|sig|signature|auth|sas)=)[^&#\s]+/gi,
     `$1${REDACTED}`,
   );
+  output = output.replace(QUOTED_KEY_VALUE_SECRET, (match, prefix: string) => {
+    const quote = match.slice(prefix.length).startsWith('"') ? '"' : "'";
+    return `${prefix}${quote}${REDACTED}${quote}`;
+  });
   output = output.replace(KEY_VALUE_SECRET, (_match, prefix: string, quote: string) => {
     return `${prefix}${quote}${REDACTED}${quote}`;
   });
@@ -61,15 +70,31 @@ function sanitizeValue(value: unknown, depth: number): unknown {
   if (Array.isArray(value)) {
     return value.slice(0, 25).map((item) => sanitizeValue(item, depth + 1));
   }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
   if (typeof value === 'object') {
     const result: Record<string, unknown> = {};
     const entries = Object.entries(value as Record<string, unknown>).slice(0, 50);
     for (const [key, child] of entries) {
-      if (SENSITIVE_KEY.test(key) && typeof child === 'string') {
-        result[key] = child === REDACTED ? REDACTED : REDACTED;
+      let sanitized: unknown;
+      if (SECRET_KEY.test(key)) {
+        // Redact every non-null value, including numbers, booleans, and nested
+        // objects. For example, {"password": 123456} must not keep 123456.
+        sanitized = child === null || child === undefined ? null : REDACTED;
+      } else if (LINE_CONTENT_KEY.test(key) && typeof child === 'string') {
+        // "line" is source content in some tool output. Keep numeric line
+        // numbers used by location metadata, but never keep line text.
+        sanitized = REDACTED;
       } else {
-        result[key] = sanitizeValue(child, depth + 1);
+        sanitized = sanitizeValue(child, depth + 1);
       }
+      Object.defineProperty(result, key, {
+        value: sanitized,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return result;
   }

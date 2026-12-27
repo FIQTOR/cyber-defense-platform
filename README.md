@@ -14,8 +14,9 @@ Version 0.1.0 is a working backend and CLI. There is no web UI yet.
 - **Knowledge sources:** OWASP ASVS 5.0 and OWASP Cheat Sheet Series references
   by CWE, using the official ASVS data bundled in `data/`.
 - **Unified engine:** asynchronous jobs, atomic claim, retries with backoff,
-  timeouts, cancellation, duplicate-job prevention, schedules, profiles,
-  execution logs, sanitized evidence, and optional SBOM artifacts.
+  timeouts, cancellation, duplicate-job prevention, worker heartbeats with
+  stale-job recovery, schedules, profiles, execution logs, sanitized evidence,
+  and optional SBOM artifacts.
 - **Finding lifecycle:** stable fingerprints, deduplication, severity and
   confidence policy, CWE/CVE fields, status history, manual triage, automatic
   resolution for rescan-safe profiles, and reopen on reappearance.
@@ -195,8 +196,11 @@ node dist/cli/index.js job <job-id>
 
 `--wait` processes the job in the CLI process and polls until it ends. Without
 `--wait`, a server worker or `node dist/worker.js` must be running. `--fail-on`
-sets a non-zero exit code when a finding at or above that severity was observed
-by the job. This is useful for CI and pre-commit gates.
+sets a non-zero exit code when an active (`open` or `confirmed`) finding at or
+above that severity was observed by the job (`false_positive`, `accepted_risk`,
+and `resolved` findings do not block the gate). It requires `--wait`. The gate
+reads every page of findings for the job, not only the first 200. This is useful
+for CI and pre-commit gates.
 
 ## Pre-commit hook and CI
 
@@ -208,8 +212,8 @@ bash scripts/install-git-hooks.sh
 # In another repository, set CDP_ROOT to this platform's absolute path first.
 ```
 
-The hook runs `cdp scan --profile secrets-staged --wait --fail-on high` against
-staged changes. It needs the platform environment and a reachable database. It
+The hook runs the platform CLI with `scan --profile secrets-staged --wait
+--fail-on high` against staged changes. It needs the platform environment and a reachable database. It
 refuses to overwrite an existing non-CDP hook unless `--force` is used, and it
 backs up the old hook when forced. Set `CDP_PRECOMMIT_SAST=1` to also run
 Semgrep on the repository; this is slower. The hook is a secret gate, not a
@@ -234,7 +238,9 @@ Test coverage includes:
 - finding normalization, fingerprints, ASVS and Cheat Sheet enrichment;
 - target validation and configuration validation;
 - job execution, dedupe, retries, timeout, cancellation, shutdown requeue,
-  schedules, finding lifecycle, and history using a fake local adapter;
+  heartbeat recovery, concurrency limits, schedules, finding lifecycle, and
+  history using a fake local adapter;
+- CLI security-gate pagination and wait-time budget helpers;
 - API authentication, validation, scans, findings, triage, schedules, and
   reports;
 - PostgreSQL repository lifecycle when `TEST_DATABASE_URL` is set.

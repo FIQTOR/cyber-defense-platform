@@ -346,6 +346,11 @@ test('adapters build invocations with the verified external commands and flags',
   assert.deepEqual(falco, { mode: 'read-file', file: '/var/log/falco.json' });
 
   assert.throws(
+    () => invocation(new TrivyAdapter(), '/workspace/project', 'path', { mode: 'fs', scanners: 'license' }),
+    /scanners/,
+    'unsupported Trivy scanners must not be accepted and dropped',
+  );
+  assert.throws(
     () => invocation(new GitleaksAdapter(), '/workspace/project', 'path', { mode: 'staged' }),
     /git target/,
   );
@@ -353,4 +358,103 @@ test('adapters build invocations with the verified external commands and flags',
     () => invocation(new CrowdSecAdapter(), 'local', 'none', { since: 'tomorrow' }),
     /since must look like/,
   );
+
+  const previousSemgrepConfig = process.env.SEMGREP_CONFIG;
+  try {
+    delete process.env.SEMGREP_CONFIG;
+    const semgrepDefault = invocation(new SemgrepAdapter(), '/workspace/project', 'path', {});
+    if (semgrepDefault.mode === 'process') {
+      assert.deepEqual(semgrepDefault.args.slice(0, 3), ['scan', '--config', 'p/default']);
+    }
+    process.env.SEMGREP_CONFIG = '/opt/reviewed/semgrep.yml';
+    const semgrepEnv = invocation(new SemgrepAdapter(), '/workspace/project', 'path', {});
+    if (semgrepEnv.mode === 'process') {
+      assert.deepEqual(semgrepEnv.args.slice(0, 3), ['scan', '--config', '/opt/reviewed/semgrep.yml']);
+    }
+    const semgrepProfile = invocation(new SemgrepAdapter(), '/workspace/project', 'path', {
+      config: '/opt/profile/semgrep.yml',
+    });
+    if (semgrepProfile.mode === 'process') {
+      assert.deepEqual(semgrepProfile.args.slice(0, 3), ['scan', '--config', '/opt/profile/semgrep.yml']);
+    }
+    const semgrepInjectedEnv = new SemgrepAdapter().buildInvocation({
+      job: makeJob({ tool: 'semgrep', target: '/workspace/project', targetKind: 'path', options: {} }),
+      target: '/workspace/project',
+      options: {},
+      workDir,
+      env: { SEMGREP_CONFIG: '/opt/injected/semgrep.yml' },
+    });
+    if (semgrepInjectedEnv.mode === 'process') {
+      assert.deepEqual(semgrepInjectedEnv.args.slice(0, 3), ['scan', '--config', '/opt/injected/semgrep.yml']);
+    }
+  } finally {
+    if (previousSemgrepConfig === undefined) {
+      delete process.env.SEMGREP_CONFIG;
+    } else {
+      process.env.SEMGREP_CONFIG = previousSemgrepConfig;
+    }
+  }
+
+  // TruffleHog file:// URL encodes spaces and special path characters.
+  const truffleEncoded = invocation(new TruffleHogAdapter(), '/workspace/my repo#1', 'git', {
+    scope: 'git',
+    results: 'verified',
+  });
+  if (truffleEncoded.mode === 'process') {
+    assert.equal(truffleEncoded.args[1], 'file:///workspace/my%20repo%231');
+  }
+
+  // ZAP numeric confidence codes and Trivy vuln.References / line=0 handling.
+  const zapNumeric = new ZapAdapter().parse(
+    context(
+      new ZapAdapter(),
+      JSON.stringify({
+        site: [
+          {
+            '@name': 'https://example.test',
+            alerts: [
+              {
+                pluginid: '10000',
+                alert: 'Numeric confidence alert',
+                riskcode: 2,
+                confidence: 3,
+                desc: 'Test',
+                instances: [],
+              },
+            ],
+          },
+        ],
+      }),
+    ),
+  );
+  assert.equal(zapNumeric[0]?.severity, 'medium');
+  assert.equal(zapNumeric[0]?.confidence, 'high');
+
+  const trivyZeroLine = new TrivyAdapter().parse(
+    context(
+      new TrivyAdapter(),
+      JSON.stringify({
+        Results: [
+          {
+            Target: 'Dockerfile',
+            Vulnerabilities: [
+              {
+                VulnerabilityID: 'CVE-2025-1234',
+                PkgName: 'openssl',
+                InstalledVersion: '1.0',
+                Severity: 'HIGH',
+                References: ['https://avd.aquasec.com/nvd/cve-2025-1234'],
+              },
+            ],
+            Misconfigurations: [
+              { ID: 'DS001', Severity: 'MEDIUM', CauseMetadata: { StartLine: 0 } },
+            ],
+          },
+        ],
+      }),
+      { options: { mode: 'fs' } },
+    ),
+  );
+  assert.ok(trivyZeroLine[0]?.references.includes('https://avd.aquasec.com/nvd/cve-2025-1234'));
+  assert.equal(trivyZeroLine[1]?.line, undefined);
 });

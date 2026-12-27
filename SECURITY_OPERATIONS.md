@@ -93,13 +93,27 @@ curl -sS -X POST "$API/api/v1/jobs/<job-id>/cancel" \
 
 ### Recover a stale `running` job
 
-Version 0.1.0 has no automatic stale-job lease. A job can stay `running` if its
-worker crashes or is killed before it records an outcome. A clean `SIGTERM`
-shutdown does not cause this: the worker aborts active attempts and requeues
-them with `WORKER_SHUTDOWN`.
+Each worker sends a heartbeat for every running job. If a worker crashes or is
+killed before it records an outcome, another worker's next poll finds the
+expired lease (older than `STALE_JOB_MS`, default 300000 ms) and recovers it:
 
-Before manual recovery, confirm no worker still runs the job. Stop other workers
-or check the worker logs for that job ID. Then, as the database owner:
+- if attempts remain, the job becomes `queued` with `WORKER_LOST` and runs
+  again;
+- after the final attempt, the job becomes `failed` with `WORKER_LOST`;
+- if a cancel was requested, the job becomes `cancelled` with `CANCELLED`.
+
+A clean `SIGTERM` shutdown is separate: the worker aborts active attempts and
+requeues them with `WORKER_SHUTDOWN`. Each recovery writes a job log entry.
+The worker rejects a configuration where `STALE_JOB_MS` is less than twice
+`WORKER_HEARTBEAT_MS`.
+
+A paused worker, a long event-loop block, or a database outage longer than the
+lease can let another worker start the same job again. Keep the lease
+comfortably above normal pauses. If you must pause a worker host for longer than
+`STALE_JOB_MS`, stop the worker cleanly first.
+
+Automatic recovery needs a running worker. If no worker can tick, confirm no
+worker still owns the job and use the database owner role for manual recovery:
 
 ```sql
 -- Requeue after confirming no worker owns this job.
@@ -108,6 +122,7 @@ SET status = 'queued',
     scheduled_at = now(),
     started_at = NULL,
     finished_at = NULL,
+    heartbeat_at = NULL,
     error_code = 'WORKER_LOST',
     error_message = 'Requeued manually after worker loss',
     updated_at = now()
@@ -120,6 +135,7 @@ RETURNING id, status, attempts;
 UPDATE jobs
 SET status = 'cancelled',
     finished_at = now(),
+    heartbeat_at = NULL,
     error_code = 'CANCELLED',
     error_message = 'Cancelled after worker loss',
     updated_at = now()
@@ -211,6 +227,7 @@ section 8. Migrations in 0.1.0 are forward-only.
 | `FILESYSTEM_ERROR` | Work directory could not be created | Check `ARTIFACT_DIR` permissions and free space |
 | `CANCELLED` | Operator cancelled | No action unless cancellation was unexpected |
 | `WORKER_SHUTDOWN` | Worker stopped during an attempt | Job is requeued; it runs on the next worker poll |
+| `WORKER_LOST` | Worker heartbeat expired during a running attempt | Automatic recovery requeues or fails the job; check worker crash logs and host health |
 
 For `TARGET_NOT_ALLOWED`, `TARGET_NOT_FOUND`, and `TARGET_NOT_GIT`, fix the
 request or allowlist. These are API errors and do not create jobs.

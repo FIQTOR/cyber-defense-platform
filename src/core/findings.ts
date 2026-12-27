@@ -159,8 +159,12 @@ export function buildFinding(
     throw new Error('Finding line must be a positive integer');
   }
 
-  const cwe = [...new Set(draft.cwe.map((id) => id.toUpperCase()))].filter((id) => /^CWE-\d+$/.test(id));
-  const cve = [...new Set(draft.cve.map((id) => id.toUpperCase()))].filter((id) => /^CVE-\d{4}-\d{4,}$/.test(id));
+  const cwe = [...new Set(draft.cwe.map((id) => id.toUpperCase()))]
+    .filter((id) => /^CWE-\d+$/.test(id))
+    .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
+  const cve = [...new Set(draft.cve.map((id) => id.toUpperCase()))]
+    .filter((id) => /^CVE-\d{4}-\d{4,}$/.test(id))
+    .sort();
   const detectedAt = toIsoOrThrow(draft.detectedAt, 'detectedAt');
   const nowIso = context.now.toISOString();
   const references = [...new Set(draft.references.filter((ref) => /^https?:\/\//i.test(ref)))].slice(0, 30);

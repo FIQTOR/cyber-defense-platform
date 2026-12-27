@@ -67,6 +67,7 @@ export class Scheduler {
     for (const schedule of due) {
       const nextRunAt = new Date(now.getTime() + schedule.intervalSeconds * 1000);
       let jobId: string | null = null;
+      let createdThis = false;
       try {
         const { job, created } = await this.deps.scanService.enqueue({
           profileId: schedule.profileId,
@@ -77,6 +78,7 @@ export class Scheduler {
         });
         jobId = job.id;
         if (created) {
+          createdThis = true;
           createdCount += 1;
         }
       } catch (error) {
@@ -93,7 +95,7 @@ export class Scheduler {
         nextRunAt,
         jobId,
       );
-      if (advanced && createdCount > 0) {
+      if (advanced && createdThis) {
         this.deps.logger.debug('Schedule advanced', {
           scheduleId: schedule.id,
           jobId,

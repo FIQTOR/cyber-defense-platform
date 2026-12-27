@@ -26,6 +26,11 @@ if (scenario === 'hang') {
   process.exit(0);
 } else if (scenario === 'stdout') {
   process.stdout.write(JSON.stringify({ ok: true }) + '\\n');
+} else if (scenario === 'stdout-huge') {
+  const chunk = 'x'.repeat(65536);
+  for (let i = 0; i < 64; i += 1) {
+    process.stdout.write(chunk);
+  }
 } else if (scenario === 'flaky') {
   if (fs.existsSync(marker)) {
     fs.writeFileSync(report, JSON.stringify({ ok: true }));
@@ -64,6 +69,8 @@ export function makeConfig(tmpDir: string, overrides: Partial<AppConfig> = {}): 
     workerConcurrency: 2,
     pollMs: 50,
     schedulerPollMs: 50,
+    workerHeartbeatMs: 10000,
+    staleJobMs: 300000,
     retryBaseMs: 0,
     maxOutputBytes: 1024 * 1024,
     maxLogBytes: 32 * 1024,
@@ -157,7 +164,7 @@ export function makeFakeAdapter(
           ? path.resolve(context.workDir, '..', '..', `flaky-${context.job.id}`)
           : context.target;
       const args = ['-e', FAKE_SCRIPT, scenario, marker, reportFile];
-      if (scenario === 'stdout') {
+      if (scenario === 'stdout' || scenario === 'stdout-huge') {
         return {
           mode: 'process',
           command: process.execPath,

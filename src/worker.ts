@@ -11,7 +11,9 @@ async function main(): Promise<void> {
 
   await runtime.repository.ping();
   runtime.worker.start();
-  runtime.scheduler.start();
+  if (config.schedulerEnabled) {
+    runtime.scheduler.start();
+  }
   logger.info('Worker process started', {
     concurrency: config.workerConcurrency,
     schedulerEnabled: config.schedulerEnabled,
